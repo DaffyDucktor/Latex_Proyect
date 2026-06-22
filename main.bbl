@@ -1,0 +1,73 @@
+\begin{thebibliography}{6}
+\expandafter\ifx\csname natexlab\endcsname\relax\def\natexlab#1{#1}\fi
+\providecommand{\url}[1]{\texttt{#1}}
+\providecommand{\href}[2]{#2}
+\providecommand{\path}[1]{#1}
+\providecommand{\DOIprefix}{doi:}
+\providecommand{\ArXivprefix}{arXiv:}
+\providecommand{\URLprefix}{URL: }
+\providecommand{\Pubmedprefix}{pmid:}
+\providecommand{\doi}[1]{\href{http://dx.doi.org/#1}{\path{#1}}}
+\providecommand{\Pubmed}[1]{\href{pmid:#1}{\path{#1}}}
+\providecommand{\bibinfo}[2]{#2}
+\ifx\xfnm\relax \def\xfnm[#1]{\unskip,\space#1}\fi
+%Type = Misc
+\bibitem[{Chen et~al.(2025)Chen, Hao, Zeng, Shi, Wen, Wang and Zhao}]{Chen2025}
+\bibinfo{author}{Chen, Z.}, \bibinfo{author}{Hao, W.}, \bibinfo{author}{Zeng,
+  Z.}, \bibinfo{author}{Shi, L.}, \bibinfo{author}{Wen, Y.},
+  \bibinfo{author}{Wang, Z.J.}, \bibinfo{author}{Zhao, Y.},
+  \bibinfo{year}{2025}.
+\newblock \bibinfo{title}{Lilis: Enhancing big spatial data processing with
+  lightweight distributed learned index}.
+\newblock \bibinfo{note}{ArXiv:2504.18883}.
+%Type = Inproceedings
+\bibitem[{Ding et~al.(2020)Ding, Minhas, Yu, Wang, Do, Li, Zhang, Chandramouli,
+  Gehrke, Kossmann, Lomet and Kraska}]{Ding2020}
+\bibinfo{author}{Ding, J.}, \bibinfo{author}{Minhas, U.F.},
+  \bibinfo{author}{Yu, J.}, \bibinfo{author}{Wang, C.}, \bibinfo{author}{Do,
+  J.}, \bibinfo{author}{Li, Y.}, \bibinfo{author}{Zhang, H.},
+  \bibinfo{author}{Chandramouli, B.}, \bibinfo{author}{Gehrke, J.},
+  \bibinfo{author}{Kossmann, D.}, \bibinfo{author}{Lomet, D.},
+  \bibinfo{author}{Kraska, T.}, \bibinfo{year}{2020}.
+\newblock \bibinfo{title}{Alex: An updatable adaptive learned index}, in:
+  \bibinfo{booktitle}{Proceedings of the 2020 ACM SIGMOD International
+  Conference on Management of Data (SIGMOD '20)}, \bibinfo{publisher}{ACM},
+  \bibinfo{address}{New York, NY, USA}. pp. \bibinfo{pages}{969--984}.
+%Type = Inproceedings
+\bibitem[{Kraska et~al.(2018)Kraska, Beutel, Chi, Dean and
+  Polyzotis}]{Kraska2018}
+\bibinfo{author}{Kraska, T.}, \bibinfo{author}{Beutel, A.},
+  \bibinfo{author}{Chi, E.H.}, \bibinfo{author}{Dean, J.},
+  \bibinfo{author}{Polyzotis, N.}, \bibinfo{year}{2018}.
+\newblock \bibinfo{title}{The case for learned index structures}, in:
+  \bibinfo{booktitle}{Proceedings of the 2018 ACM SIGMOD International
+  Conference on Management of Data (SIGMOD '18)}, \bibinfo{publisher}{ACM},
+  \bibinfo{address}{New York, NY, USA}. pp. \bibinfo{pages}{489--504}.
+%Type = Misc
+\bibitem[{Rese et~al.(2025)Rese, Kapp and Bermbach}]{Rese2025}
+\bibinfo{author}{Rese, T.C.}, \bibinfo{author}{Kapp, A.},
+  \bibinfo{author}{Bermbach, D.}, \bibinfo{year}{2025}.
+\newblock \bibinfo{title}{Evaluating the impact of spatial features of mobility
+  data and index choice on database performance}.
+\newblock \bibinfo{note}{ArXiv:2505.14466}.
+%Type = Inproceedings
+\bibitem[{Shaik et~al.(2025)Shaik, Holapp{\"a}, Myllym{\"a}ki, Sotaniemi and
+  Oussalah}]{Shaik2025}
+\bibinfo{author}{Shaik, F.A.}, \bibinfo{author}{Holapp{\"a}, A.},
+  \bibinfo{author}{Myllym{\"a}ki, O.}, \bibinfo{author}{Sotaniemi, J.},
+  \bibinfo{author}{Oussalah, M.}, \bibinfo{year}{2025}.
+\newblock \bibinfo{title}{Network-based simulation of flood alert dissemination
+  using gdacs and synthetic communication logs}, in:
+  \bibinfo{booktitle}{Companion of the 2025 ACM International Joint Conference
+  on Pervasive and Ubiquitous Computing (UbiComp Companion '25)},
+  \bibinfo{publisher}{ACM}, \bibinfo{address}{New York, NY, USA}.
+\newblock \DOIprefix\doi{10.1145/3714394.3754440}.
+%Type = Misc
+\bibitem[{Xu et~al.(2023)Xu, Shi and Zhu}]{Xu2023}
+\bibinfo{author}{Xu, Q.}, \bibinfo{author}{Shi, Y.}, \bibinfo{author}{Zhu,
+  X.X.}, \bibinfo{year}{2023}.
+\newblock \bibinfo{title}{Disasternets: Embedding machine learning in disaster
+  mapping}.
+\newblock \bibinfo{note}{ArXiv:2306.09815}.
+
+\end{thebibliography}

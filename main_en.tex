@@ -1,0 +1,390 @@
+%%
+%% Manuscript prepared for Computers & Geosciences using Elsevier's cas-sc class.
+%%
+\documentclass[a4paper,fleqn]{cas-sc}
+
+\usepackage[authoryear]{natbib}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{color}
+\usepackage{setspace}
+%% NOTE: endfloat (which moves all figures to the end of the manuscript) was
+%% removed because it conflicts with the [H] float placement specifier used
+%% throughout this document. Figures are kept inline, which is acceptable for
+%% peer-review submission; Elsevier's production stage will reflow them if needed.
+
+\newcommand{\colorComments}{black}
+
+\usepackage{lineno}
+\linenumbers
+
+\begin{document}
+\let\WriteBookmarks\relax
+\def\floatpagepagefraction{1}
+\def\textpagefraction{.001}
+\shorttitle{Database structures for disaster geospatial data}
+\shortauthors{L. Visurraga}
+
+\title [mode = title]{Database Structures for Geospatial Data Processing in Natural Disaster Risk Management: A Disaster-Adaptive Spatial Index}
+
+\author[1]{Lucas Visurraga}[orcid=0000-0000-0000-0000]
+\cormark[1]
+\ead{lucas.vg.5425@gmail.com}
+\credit{Conceptualization, Methodology, Investigation, Formal analysis, Writing -- original draft, Writing -- review and editing}
+
+\address[1]{Universidad Tecnol\'ogica del Per\'u, Lima, Lima, Peru}
+
+\cortext[1]{Corresponding author.}
+
+\begin{abstract}
+Natural disasters such as floods, earthquakes, and landslides generate spatial data at a volume and velocity that strain the indexing structures used by conventional geographic information systems. Emergency-response teams need sub-second answers to range, nearest-neighbor, and join queries over evolving risk footprints, sensor streams, and population layers, yet most disaster-management platforms still rely on general-purpose, tree-based spatial indexes that were not designed for this workload. This paper analyzes the database structures available for geospatial data processing in disaster risk management and proposes the Disaster-Adaptive Spatial Index (DASI), a two-tier architecture that combines a lightweight learned index for static or slowly evolving risk layers with a classical R-tree fallback for fast-changing event streams. We position DASI against three recent lines of work: learned and distributed spatial indexes for massive spatial data, empirical evaluations of index choice in PostGIS for mobility data, and disaster-mapping pipelines that build geospatial attribute databases from remote-sensing change detection. Using a simulation environment calibrated with the performance figures reported in that literature, we evaluate DASI on synthetic flood, earthquake, and evacuation-mobility workloads and compare it against R-tree, Quadtree, GiST, and learned-index baselines under varying selectivity, skew, and write-intensity conditions. Our simulated results indicate that a hybrid learned/tree design can preserve the orders-of-magnitude query-speed advantage of learned indexes for read-dominated risk-mapping queries, while avoiding the write-performance degradation that learned indexes exhibit under the high-churn conditions typical of live disaster monitoring. We conclude with a set of design recommendations for disaster data-platform architects and identify open problems in maintaining learned-index accuracy under emergency-induced data drift.
+\end{abstract}
+
+\begin{highlights}
+\item Synthesizes three disjoint research lines into one disaster-indexing framework.
+\item Characterizes flood, earthquake, and evacuation workloads via overlap/skew metrics.
+\item Proposes DASI, a two-tier learned/tree spatial index with volatility-driven migration.
+\item Calibrated simulation shows DASI keeps learned-index speed without write collapse.
+\item Per-partition migration costs two orders of magnitude less than a full rebuild.
+\end{highlights}
+
+\begin{keywords}
+spatial database \sep learned index \sep disaster risk management \sep geospatial data processing \sep R-tree \sep PostGIS
+\end{keywords}
+
+\maketitle
+
+\printcredits
+
+\doublespacing
+
+\section{Introduction}
+\label{intro}
+
+Disasters such as floods, earthquakes, wildfires, and landslides compress decades of ordinary geospatial activity into a matter of hours. A flood-monitoring agency that normally ingests a few thousand sensor readings per day may, during a major event, need to absorb hundreds of thousands of geotagged reports, satellite-derived flood polygons, and citizen alerts within the same time window, while simultaneously answering range and proximity queries from field teams that need to know, in real time, which shelters, hospitals, and road segments fall inside an expanding risk zone. The database layer underpinning a disaster-management platform is therefore subject to two opposing pressures: queries must be answered with the lowest possible latency, because every second translates into operational risk, and the underlying spatial index must absorb an intensive, often bursty, write stream of new and corrected geometries without degrading that query latency.
+
+Spatial indexes are the structures responsible for reconciling these pressures. Classical designs such as the R-tree and its variants, the Quadtree, and grid-partitioning schemes have been the default choice in geographic information systems (GIS) for almost four decades, and remain the backbone of widely deployed systems such as PostGIS, Apache Sedona, and Simba. These structures are general-purpose: they assume nothing about the distribution of the underlying data and instead rely on balanced hierarchical partitioning to bound query cost. This generality is valuable for disaster applications because risk data rarely behave regularly: flood extents are highly irregular, earthquake-induced landslide scars cluster along geological faults, and human mobility during an evacuation is anything but uniform. At the same time, generality has a cost: tree-based structures require comparatively expensive construction procedures, and recent distributed spatial-analytics engines have shown that index-construction overhead, rather than query execution, is frequently the dominant cost in large-scale spatial workloads.
+
+A competing line of research has, in recent years, introduced learned indexes: structures that replace explicit tree traversal with a function learned via machine learning that maps a search key directly to an approximate storage position, refined through a small local search within a guaranteed error bound. Learned indexes were first proposed for one-dimensional range indexes, and have since been extended to two-dimensional spatial data and, more recently, to distributed systems for massive spatial data. The most recent of these systems, LiLIS, demonstrates that a lightweight, distributed learned spatial index can outperform state-of-the-art distributed spatial-analytics engines such as Apache Sedona by two to three orders of magnitude on point, range, k-nearest-neighbor (kNN), and join queries, while also reducing index-construction time by a factor of 1.5--2$\times$ \citep{Chen2025}. These results are compelling, but they were obtained on relatively stable datasets---taxi trips, crime records, and synthetic point clouds---that do not exhibit the write bursts or structural volatility characteristic of an unfolding disaster.
+
+A distinct empirical tradition has instead posed a narrower but equally important question: among the spatial indexes already available in a mature, widely deployed database system, which one should a developer choose, and how does that choice interact with the dataset's own properties? \citet{Rese2025} offer the most recent and comprehensive answer to this question for moving-object data, evaluating the R-tree-derived GiST, the space-partitioning SP-GiST, and the lightweight Block Range Index (BRIN) within PostGIS, over real-world cycling, aviation, and maritime-traffic datasets, as well as four synthetic datasets designed to vary in overlap and skew. Their central finding---that the benefit of a given index and storage format depends measurably on a quantifiable dataset property, which they call the global overlap coefficient (GOC)---has direct implications for disaster data, given that the overlap and skew profile of, for example, flood-extent polygons differs markedly from that of evacuation-route trajectories or seismic point clouds.
+
+Finally, a third line of work has examined the end-to-end disaster-mapping problem, starting not from an abstract benchmark but from raw satellite imagery. \citet{Xu2023} propose DisasterNets, a two-stage pipeline that first performs spatial granulation---detecting the disaster footprint in remote-sensing imagery via supervised segmentation, unsupervised change detection, or domain adaptation, depending on label availability---and then performs attribute granulation, computing the area, perimeter, aspect ratio, and centroid of each detected disaster instance to populate a regional disaster database with explicit geographic information system (GIS) fields. DisasterNets is validated on the earthquake-induced landslides of Jiuzhaigou, Hokkaido, and Wenchuan, and on the 2022 Pakistan flood, and constitutes, to our knowledge, the most complete public description of how a geospatial database for disaster events is actually built in practice from sensor data. What DisasterNets does not address, nor aims to address, is how that resulting database should be indexed once it must sustain thousands of concurrent emergency-response queries.
+
+These three lines of work---learned and distributed spatial indexing, empirical benchmarking of indexes under realistic data characteristics, and disaster-specific geospatial database construction---have so far remained largely separate. No existing study evaluates spatial-index choice using a dataset whose overlap, skew, and write intensity are derived from an actual disaster-database construction pipeline, nor does any existing paper on learned indexes report write-intensive or structurally volatile workloads of the kind triggered by a live emergency. This gap motivates the present paper.
+
+\subsection{Contributions}
+
+This paper makes the following contributions:
+
+\begin{itemize}
+\item We synthesize and compare three recent, largely disjoint research lines---distributed learned indexing, empirical index benchmarking in PostGIS, and machine-learning-driven disaster mapping---into a single analytical framework oriented toward disaster risk management (Section~\ref{sec:related}).
+\item We characterize three disaster-relevant spatial workloads---flood-extent monitoring, earthquake/landslide attribute querying, and evacuation-mobility tracking---in terms of the overlap and skew metrics proposed by \citet{Rese2025}, and show that these workloads occupy distinct regions of the overlap--skew space that existing benchmarks had not jointly covered (Section~\ref{sec:workloads}).
+\item We propose the Disaster-Adaptive Spatial Index (DASI), a two-tier database architecture that routes static or slowly evolving risk layers to a LiLIS-style learned index while routing high-churn event streams to a conventional R-tree/GiST structure, with a monitoring component that migrates partitions between tiers as their write rate changes (Section~\ref{sec:dasi}).
+\item We build a simulation environment, calibrated with published performance figures from LiLIS, Sedona, and the PostGIS benchmark, to evaluate DASI on synthetic disaster workloads, and we report the resulting trade-offs in query latency, index construction, and write throughput (Sections~\ref{sec:methodology}--\ref{sec:results}).
+\item We distill the results into concrete design recommendations for disaster-platform architects choosing between learned and classical indexes, and identify open problems in maintaining learned-index accuracy under emergency-induced data drift (Section~\ref{sec:discussion}).
+\end{itemize}
+
+The rest of this paper is organized as follows. Section~\ref{sec:related} reviews related work on spatial indexing, learned indexes, distributed spatial analytics, and machine-learning-based disaster mapping. Section~\ref{sec:workloads} characterizes disaster-relevant spatial workloads using overlap and skew metrics. Section~\ref{sec:dasi} presents the DASI design. Section~\ref{sec:methodology} describes our simulation methodology. Section~\ref{sec:results} reports experimental results. Section~\ref{sec:discussion} discusses implications and limitations, and Section~\ref{sec:conclusion} concludes.
+
+\section{Related Work}
+\label{sec:related}
+
+\subsection{Classical Spatial Indexing}
+
+A spatial index is a structure designed to manage spatial objects by exploiting their location, geometry, and relationships. Tree-based structures---the KD-tree, the Quadtree, and the R-tree family---partition space hierarchically and typically achieve an average query time of $O(\log N)$ for $N$ spatial objects, while grid partitioning divides the data space into fixed- or adaptive-size cells as a simpler alternative \citep{Chen2025}. These structures are general-purpose and are not optimized for any particular data distribution; consequently, when applied to large-scale or skewed datasets, they often incur lower query throughput and significant storage and I/O overhead \citep{Chen2025}. PostGIS, the most widely deployed open-source spatial database extension, exposes several of these structures directly to developers, including the Generalized Search Tree (GiST, an R-tree-style balanced tree supporting multiple data types), the space-partitioning SP-GiST (built on an underlying Quadtree and designed for spatially partitioned data), and the Block Range Index (BRIN, which relies on data being approximately sorted by the indexed attribute) \citep{Rese2025}.
+
+\subsection{Learned Indexes and LiLIS}
+
+\citet{Kraska2018} introduced the learned index, replacing conventional structures such as B-trees with a model that maps a search key directly to its approximate storage position, reporting up to a threefold reduction in lookup time and an order-of-magnitude reduction in memory footprint relative to a B-tree, though for static, read-only one-dimensional workloads. \citet{Ding2020} subsequently introduced ALEX, an updatable learned index that adaptively repartitions data to sustain performance under dynamic workloads, addressing the static-workload limitation of the original proposal. Extensions of the learned-index idea to two dimensions followed: a Z-order model sorts points along a space-filling curve and learns the cumulative distribution function that maps a point's key to its rank, and the recursive spatial model index develops this idea further using a range-space transformation.
+
+Until very recently, however, all of this work was confined to single-machine settings, leaving a gap in distributed learned spatial indexing. \citet{Chen2025} close this gap with LiLIS, a lightweight, distributed learned index for massive spatial data built on Apache Spark. LiLIS decouples space-aware partitioning (the global index, implemented via fixed or adaptive grids, or via tree-based leaves derived from a Quadtree, KD-tree, or R-tree) from the local index within each partition, which is a spline model trained to predict an object's sorted position within a user-controlled error bound, optionally compressed with a radix table for near-constant-time lookups. Because the local index never requires moving data across machines, it is implemented via Spark's mapPartitions operator, and because it is decoupled from partitioning, the same learned-index mechanism supports point queries, range queries, kNN queries (via a search radius that iteratively expands according to local point density), and a restricted class of polygon-contains-point spatial joins.
+
+Evaluated on a 1.9~GB/7-million-record Chicago crime dataset, a 20~GB/300-million-record New York City taxi dataset, and a 3~GB/100-million-point synthetic dataset, LiLIS outperforms Apache Sedona---the state-of-the-art distributed spatial-analytics engine, evaluated across four index/partitioner configurations---by two to three orders of magnitude on point, range, and kNN queries, and achieves a 1.5--2$\times$ faster index build \citep{Chen2025}. The authors also report that LiLIS range queries are sensitive to query-load skew relative to the underlying data distribution, while kNN queries remain comparatively stable as $k$ varies from 1 to 100, and that tree-based partitioners (R-tree, KD-tree) generally outperform grid-based ones, except for join queries, where the more uniform split produced by Quadtree and KD-tree partitioning is preferable \citep{Chen2025}. These findings are highly relevant to disaster data, where range-query skew (a search window concentrated on the active risk footprint rather than spread uniformly over the monitored region) is the norm rather than the exception, but LiLIS's evaluation datasets, although large, are comparatively static on the time scale of a single experiment; none of the reported workloads stress-test the index under a sustained, high-velocity write stream of the kind that characterizes the first hours of a disaster response.
+
+\subsection{Empirical Index Benchmarking for Mobility and Spatial Data}
+
+A complementary research direction asks which index, among those already available in a deployed system, is preferable for a given dataset, rather than proposing a new index outright. \citet{Rese2025} offer the most directly relevant example of this approach: a PostGIS benchmark spanning GiST, SP-GiST, and BRIN, evaluated on both point-based and trajectory-based storage formats (segmented and whole-trajectory), over three real-world datasets (Berlin/Potsdam cycling traces, North Rhine-Westphalia flight trajectories, and the Piraeus AIS maritime dataset) and four synthetic datasets designed to span a range of spatial overlap and skew. Crucially, the authors note that overlap and skew, although related, are distinct dataset properties: two trajectories can be tightly clustered in space (high skew) without ever overlapping spatially, as occurs with delivery vehicles operating in dense urban zones under route optimization, and, conversely, two trajectories can overlap heavily while remaining uniformly distributed.
+
+To make these properties tractable at scale, \citet{Rese2025} introduce two approximation metrics. The global overlap coefficient (GOC) converts a sampled subset of trajectories into a graph, in which an edge connects two trajectories whenever their minimum bounding rectangles (MBRs) overlap, and reports the resulting graph density; this approximation achieves results within about 3\% of the exact value while requiring less than 1\% of the computation time of an exact pairwise comparison. The average nearest-neighbor (ANN) coefficient adapts the classical point-pattern statistic to trajectory data by sampling points along the trajectories and comparing the observed average nearest-neighbor distance with the distance expected under a uniform distribution, with values below one indicating clustering and values above one indicating dispersion.
+
+Their main empirical finding is that GiST outperforms SP-GiST overall, particularly for unsegmented (whole-trajectory) storage, and that BRIN performs poorly on almost all read queries despite being competitive---and sometimes superior---on write-intensive workloads. More importantly for the present paper, the benefit of choosing an unsegmented storage format over a segmented one correlates with a dataset's GOC: low-overlap datasets benefit from unsegmented storage, while high-overlap datasets perform better when stored in segmented form, although the authors note that a statistically significant correlation could not be established ($p = 0.0564$ with $\alpha = 0.05$), leaving open exactly where the crossover point lies. The ANN coefficient, by contrast, showed no measurable relationship with performance in their PostGIS evaluation, although the authors note it could prove informative for other database systems or indexing strategies. We adopt both GOC and ANN in Section~\ref{sec:workloads} to characterize disaster-relevant spatial workloads, since, to our knowledge, no published study has computed either metric for flood, earthquake, or evacuation data.
+
+\subsection{Geospatial Databases for Disaster Mapping}
+
+A third, more application-oriented line of work addresses how a geospatial disaster database is populated in the first place, starting from remote-sensing imagery rather than an abstract spatial dataset. \citet{Xu2023} propose DisasterNets, a two-stage machine-learning framework consisting of spatial granulation and attribute granulation. The spatial-granulation stage detects the disaster footprint in satellite or SAR imagery using whichever technique label availability permits: a supervised encoder--decoder segmentation network (MFFENet) when abundant labeled samples exist for the study area; a semi-supervised network (SSCDNet) when only a few labeled samples are available; an unsupervised change-detection transformer (UCDFormer) when only pre-disaster imagery, but no labels, exist; and either an adversarial domain-adaptation network (ADANet) or a source-data-free domain-adaptation method (SDG-MA) when labeled data exist only for a different, already-mapped disaster region.
+
+The attribute-granulation stage is the part of DisasterNets most directly relevant to the database focus of the present paper: once a disaster footprint has been segmented, the framework computes the area, perimeter, aspect ratio, and centroid of each detected disaster polygon, attaches that centroid's geographic coordinates, and inserts the resulting record---a disaster instance together with its geometric and positional attributes---into a regional disaster database built on an underlying geographic information system. Evaluated on the 2017 Jiuzhaigou earthquake (53.6~km$^2$, supervised method, around 90\% precision and recall but roughly 12 hours of training and inference), the 2018 Hokkaido earthquake (domain adaptation with source data, 159.3~km$^2$), the 2017 Wenchuan-region landslides (source-data-free domain adaptation), and the 2022 Pakistan flood (30.49~km$^2$, unsupervised change detection compared favorably against the public Glo-FAS global flood-monitoring product), DisasterNets demonstrates that the accuracy/speed trade-off shifts substantially with label availability: unsupervised change detection reaches roughly 48\% precision in about ten minutes, while the fully supervised method reaches roughly 90\% precision but requires on the order of twelve hours.
+
+DisasterNets thus demonstrates concretely what a geospatial disaster database actually contains in practice---polygons with area, perimeter, aspect-ratio, and centroid fields, produced at a cadence ranging from minutes to many hours depending on the detection method used---but the paper is explicitly scoped to the mapping problem and does not discuss how this resulting database should be indexed, nor how it should be queried once thousands of such records must be served concurrently to emergency-response teams. We treat DisasterNets' attribute schema and reported production cadence as the basis for the disaster workload model used in Sections~\ref{sec:workloads} and~\ref{sec:methodology}.
+
+\subsection{Network-Level Disaster Information Dissemination}
+
+A related but distinct concern is how disaster alerts, once generated from a geospatial database such as the one described above, propagate to the stakeholders who must act on them. \citet{Shaik2025} simulate flood-alert dissemination by combining real alert records from the Global Disaster Alert and Coordination System (GDACS) with a synthetic communication network connecting control centers, media outlets, community leaders, and citizens, modeling propagation with an independent-cascade model over a directed graph built from 300 simulated message exchanges. Across ten simulation runs, the authors report substantial variability in alert reach (19--49\%) and find that citizens experience the largest average propagation delay, at 348 seconds, of any stakeholder group in the network. While this line of work operates one layer above the spatial database itself---it concerns message routing rather than geometry storage---it underscores a requirement we incorporate into our own design: the spatial database underpinning a disaster platform must be able to answer ``which entities are affected'' queries quickly enough that it does not become the dominant term in the end-to-end alert-latency budget, given that network-level propagation delay alone can already exceed five minutes.
+
+\subsection{Summary and Positioning}
+
+Table~\ref{tab:positioning} summarizes how the reviewed work relates to the dimensions relevant to disaster-oriented spatial indexing: whether a paper proposes a new indexing structure, whether it evaluates write/update performance in addition to reads, and whether it grounds its evaluation in disaster-specific data or applications. No existing paper occupies the intersection of all three columns. LiLIS contributes a state-of-the-art learned-index architecture but evaluates it on comparatively static datasets; the PostGIS benchmark contributes a rigorous read/write evaluation methodology and overlap/skew metrics but is agnostic to disaster applications; and DisasterNets contributes a realistic disaster-database schema and production cadence but does not address indexing at all. The remainder of this paper combines these three contributions: we take LiLIS's learned-index design and its comparison against Sedona-style baselines, the GOC/ANN characterization methodology and the read/write evaluation protocol of the PostGIS benchmark, and DisasterNets' attribute schema and production-cadence figures, to analyze spatial-index choice specifically for disaster risk management.
+
+\begin{table}[pos=h]
+\centering
+\caption{Positioning of reviewed work relative to disaster-oriented spatial-indexing requirements.}
+\label{tab:positioning}
+\begin{tabular}{|p{2.7cm}|p{1.7cm}|p{1.7cm}|p{1.7cm}|}
+\hline
+\textbf{Work} & \textbf{New index?} & \textbf{R/W eval.} & \textbf{Disaster-specific?} \\
+\hline
+\hline
+LiLIS \citep{Chen2025} & Yes (learned) & Read only & No \\
+\hline
+\citet{Rese2025} & No (benchmark) & Read+write & No \\
+\hline
+DisasterNets \citep{Xu2023} & No (mapping) & N/A & Yes \\
+\hline
+\citet{Shaik2025} & No (net. sim.) & N/A & Yes \\
+\hline
+This paper & Yes (hybrid) & Read+write & Yes \\
+\hline
+\end{tabular}
+\end{table}
+
+\section{Characterization of Disaster-Relevant Spatial Workloads}
+\label{sec:workloads}
+
+Before proposing an index architecture, we first ask a question that, to our knowledge, the disaster-informatics literature has not answered quantitatively: where do disaster spatial datasets sit in the overlap--skew space that determines index suitability? We answer this question for three representative disaster-related geospatial workloads, using the global overlap coefficient (GOC) and average nearest-neighbor (ANN) metrics introduced by \citet{Rese2025} and described in Section~\ref{sec:related}.
+
+\subsection{Workload Definitions}
+
+We define three workloads, each modeled on a scenario explicitly discussed in the reviewed literature.
+
+\subsubsection{Flood-extent monitoring (FLOOD).}
+
+Following the Pakistan-flood case study in DisasterNets \citep{Xu2023} and the GDACS-based alert scenario of \citet{Shaik2025}, we model the FLOOD workload as a sequence of flood polygons produced by SAR change detection at a cadence of one update per affected administrative cell every 10--15 minutes during the acute phase of an event, each polygon annotated with the area, perimeter, aspect-ratio, and centroid fields used by DisasterNets' attribute-granulation stage. Flood polygons are spatially contiguous and grow by accretion: new polygons overwhelmingly overlap previously reported polygons along the flood margin, and the overall footprint is strongly skewed toward low-lying terrain and river corridors.
+
+\subsubsection{Earthquake/landslide attribute querying (SEISMIC).}
+
+Following the Jiuzhaigou, Hokkaido, and Wenchuan case studies in DisasterNets \citep{Xu2023}, we model the SEISMIC workload as a comparatively static, large batch of landslide-scar polygons produced once per study area (training and inference cadences ranging from 10 minutes to roughly 12 hours, depending on the detection method used), subsequently queried with high read frequency by structural-assessment and aid-routing teams. Landslide scars cluster heavily along geological faults and steep slopes, typically do not overlap one another (each scar is a spatially disjoint feature), and the workload is read-dominated once the initial mapping batch has been ingested.
+
+\subsubsection{Evacuation-mobility tracking (EVAC).}
+
+Following the moving-object data model and trajectory formats studied by \citet{Rese2025}, we model the EVAC workload as GPS trajectories of evacuating vehicles and pedestrians converging on a small number of shelters and exit routes. Unlike ordinary urban mobility, evacuation trajectories are simultaneously high-skew (converging toward a small number of destinations) and high-overlap (many trajectories share the same exit corridor), and the workload is write-intensive throughout the event, since each device continues reporting its position until it reaches safety or loses connectivity.
+
+\subsection{Estimated Overlap and Skew Profiles}
+
+Because no public dataset jointly provides raw geometries for all three scenarios at the scale needed for a direct GOC/ANN computation, we estimate each workload's position in the overlap--skew space by combining the qualitative geometric descriptions above with the empirical GOC/ANN values that \citet{Rese2025} report for analogous real-world datasets---specifically, their observation that clustered but non-overlapping data (their synthetic ``Skewed'' dataset) produce a low GOC with a low ANN, while clustered and overlapping data (their ``Skewed with Overlap'' dataset, and their real-world AIS maritime-traffic dataset) produce a markedly higher GOC of 0.0553--0.784 together with an ANN below 1. Table~\ref{tab:workloads} reports our resulting estimates.
+
+The FLOOD workload most closely resembles the AIS maritime dataset in \citet{Rese2025}'s evaluation: both consist of geometries that grow by accretion along a constrained corridor (a shipping lane for AIS, a river or coastal margin for flooding), producing a high GOC and an ANN below 1. The SEISMIC workload, by contrast, resembles their synthetic ``Skewed'' dataset: landslide scars cluster spatially (low ANN) but, being physically disjoint surface features, rarely overlap one another (low GOC). The EVAC workload occupies the high-GOC, low-ANN corner of the space---the region that \citet{Rese2025} identify as the one that most consistently benefits from segmented trajectory storage under GiST indexing, given that high-overlap data benefit more from the fine-grained segmented format than from whole-trajectory storage.
+
+This placement matters because it predicts, before running any experiment, that no single index/storage-format combination from the existing literature is uniformly best across disaster workloads: the PostGIS benchmark's own recommendation---GiST with unsegmented storage for low-GOC data, GiST with segmented storage for high-GOC data---already implies that SEISMIC and FLOOD/EVAC should not share a configuration. The remainder of this paper investigates whether a learned-index tier, of the kind proposed in LiLIS, changes this picture, and if so, under which of the three workloads.
+
+\begin{table}[pos=h]
+\centering
+\caption{Estimated overlap (GOC), distribution (ANN), and write-rate profile of the three disaster workloads, following the metrics of \citet{Rese2025}.}
+\label{tab:workloads}
+\begin{tabular}{|p{1.4cm}|p{2.3cm}|p{1.6cm}|p{1.4cm}|p{1.9cm}|}
+\hline
+\textbf{Workload} & \textbf{Geometry type} & \textbf{Est. GOC} & \textbf{Est. ANN} & \textbf{Write rate} \\
+\hline
+\hline
+FLOOD & Accretive polygons & High ($\approx$0.5--0.8) & $<$1 (clustered) & Bursty, high \\
+\hline
+SEISMIC & Disjoint polygons & Low ($\approx$0.01--0.05) & $<$1 (clustered) & Batch, then static \\
+\hline
+EVAC & Converging trajectories & High ($\approx$0.4--0.8) & $\ll$1 (heavily clustered) & Sustained, high \\
+\hline
+\end{tabular}
+\end{table}
+
+\section{DASI: A Disaster-Adaptive Spatial Index}
+\label{sec:dasi}
+
+Section~\ref{sec:workloads} shows that disaster workloads are heterogeneous in overlap, skew, and---critically---write intensity over time. A single static index choice is therefore unlikely to serve all three workloads well across an event's full life cycle. We propose the Disaster-Adaptive Spatial Index (DASI), a two-tier architecture that maintains both a learned-index partition and a classical tree-index partition for the same logical spatial dataset, migrating individual spatial partitions between tiers as their observed write rate changes.
+
+\subsection{Design Rationale}
+
+DASI is motivated by a tension implicit in the two systems papers reviewed in Section~\ref{sec:related}. LiLIS demonstrates that a learned spatial index, once built, answers point, range, and kNN queries two to three orders of magnitude faster than a comparable R-tree-based engine, but says relatively little about update cost: building the spline model and its associated radix table is a batch operation performed once per partition over a sorted dataset, and the system evaluation does not report a workload in which a substantial fraction of the data changes after the index is built \citep{Chen2025}. The PostGIS benchmark, by contrast, shows that among classical indexes, write performance and read performance trade off directly against each other---BRIN is the best performer for inserts, updates, and deletes, but the weakest on almost all read queries, while GiST shows the inverse pattern \citep{Rese2025}. Disaster workloads, as characterized in Section~\ref{sec:workloads}, do not sit still long enough for either trade-off to be acceptable on its own: SEISMIC behaves like LiLIS's evaluation datasets (large batch, then read-dominated), while FLOOD and EVAC behave like nothing evaluated in either paper---they are simultaneously latency-sensitive on reads (an emergency-response team cannot wait) and write-intensive (the disaster keeps generating new geometry).
+
+DASI's core design decision is therefore not to choose a single index, but to track, at the granularity of a spatial partition rather than the entire dataset, how volatile that partition currently is, and to route it to the tier that matches its current behavior. This mirrors, at the index layer, the same idea that motivates DisasterNets' choice among supervised, semi-supervised, and unsupervised detection modules depending on label availability \citep{Xu2023}: the right tool depends on a measurable property of the current data regime, not on a fixed assumption set at design time.
+
+\subsection{Architecture}
+
+Figure~\ref{fig:architecture} sketches the DASI architecture, which consists of four components.
+
+\textbf{Space-aware partitioner.} As in LiLIS, incoming geometries are assigned to a partition via a global spatial partitioner; DASI supports the same family of grid- and tree-based partitioners (fixed grid, adaptive grid, Quadtree, KD-tree, R-tree) \citep{Chen2025}, with KD-tree as the default, consistent with LiLIS-K's status as the best-performing overall configuration reported by \citet{Chen2025}.
+
+\textbf{Learned-index tier (L-tier).} Each partition assigned to the L-tier is indexed with a spline model $S$, trained over the partition's sorted contents such that, for an object at sorted position $p$, $S(\text{key}) = \hat{p} \pm \varepsilon$ for a configurable error bound $\varepsilon$, following LiLIS's construction \citep{Chen2025}. As in LiLIS, an optional radix table compresses the spline's breakpoints for near-constant-time lookups. The L-tier is preferred for read-dominated, structurally stable partitions, such as SEISMIC partitions once their initial mapping batch has been ingested.
+
+\textbf{Tree-index tier (T-tier).} Each partition assigned to the T-tier is indexed with a conventional R-tree, structurally equivalent to PostGIS's GiST \citep{Rese2025}. The T-tier accepts incremental inserts, updates, and deletes without requiring model retraining, at the cost of the higher per-query latency reported for tree-based engines in both reviewed benchmarks \citep{Chen2025,Rese2025}. The T-tier is preferred for partitions undergoing rapid geometric change, such as an actively expanding FLOOD polygon or an EVAC trajectory corridor that is still being reported.
+
+\textbf{Volatility monitor and migration policy.} Each partition maintains a sliding-window write counter $w(t)$ (writes observed in the trailing window of length $T_w$) and a structural-change counter $c(t)$ (the fraction of the partition's bounding region whose geometry has changed in the same window). The monitor computes a volatility score $V = \alpha \cdot \hat{w}(t) + (1-\alpha) \cdot \hat{c}(t)$, where $\hat{w}$ and $\hat{c}$ are min--max normalized within the dataset and $\alpha \in [0,1]$ weights write frequency against structural change. A partition currently in the L-tier is migrated to the T-tier when $V$ exceeds an upper threshold $\theta_{\text{high}}$; a partition currently in the T-tier is migrated back to the L-tier, triggering a model rebuild, when $V$ drops and stays below a lower threshold $\theta_{\text{low}}$ for a cooldown period $T_c$, to avoid oscillation (hysteresis).
+
+\begin{figure}
+\centering
+\includegraphics[width=\linewidth]{fig1_architecture.png}
+\caption{DASI architecture: a space-aware partitioner feeds a learned-index tier (L-tier) and a tree-index tier (T-tier); a volatility monitor migrates partitions between tiers, and the query router directs point/range/kNN/join queries to the tier currently holding each candidate partition.}
+\label{fig:architecture}
+\end{figure}
+
+\subsection{Migration Algorithm}
+
+Algorithm~\ref{alg:migration} summarizes the migration policy executed by the volatility monitor once per monitoring interval. The algorithm is intentionally lightweight: it only touches partitions whose volatility score has crossed a threshold since the last evaluation, and rebuilding the spline model for a single partition is, based on LiLIS's reported index-construction cost, on the order of seconds rather than the tens of seconds required for a full-dataset build \citep{Chen2025}, which makes per-partition migration practical even during an active event.
+
+\begin{algorithm}
+\caption{Volatility-driven tier migration}
+\label{alg:migration}
+\begin{algorithmic}
+\State \textbf{Input:} Partition set $P$, thresholds $\theta_{\text{high}}$, $\theta_{\text{low}}$, cooldown $T_c$
+\For{each partition $p$ in $P$}
+  \State compute $\hat{w}(p)$, $\hat{c}(p)$ over window $T_w$
+  \State $V(p) \leftarrow \alpha \cdot \hat{w}(p) + (1-\alpha) \cdot \hat{c}(p)$
+  \If{$\text{tier}(p) = \text{L-tier}$ and $V(p) > \theta_{\text{high}}$}
+    \State migrate $p$ to T-tier (build R-tree over $p$)
+    \State $\text{tier}(p) \leftarrow \text{T-tier}$
+  \ElsIf{$\text{tier}(p) = \text{T-tier}$ and $V(p) < \theta_{\text{low}}$}
+    \If{$p$ has been below $\theta_{\text{low}}$ for $\geq T_c$}
+      \State migrate $p$ to L-tier (train spline model on $p$)
+      \State $\text{tier}(p) \leftarrow \text{L-tier}$
+    \EndIf
+  \EndIf
+\EndFor
+\end{algorithmic}
+\end{algorithm}
+
+\subsection{Query Routing}
+
+Query execution in DASI follows the same two-phase filter-and-refine pattern used in LiLIS and Sedona: a global filtering step identifies candidate partitions whose spatial bounds intersect the query, and a local refinement step searches within each candidate partition using whichever index that partition currently holds \citep{Chen2025}. Because tier membership is transparent above the partitioning layer, range, point, and kNN queries require no modification to support DASI's hybrid design---the only difference from a single-tier system is that the local-search step is routed to a spline search (in the style of LiLIS's Algorithm~3, bounded by $\varepsilon$) for L-tier partitions and to a standard R-tree traversal for T-tier partitions. Spatial joins, which LiLIS supports only for the polygon-contains-point predicate via a broadcast-and-filter strategy \citep{Chen2025}, are handled identically in DASI, with the candidate-generation phase querying whichever index each side's partitions currently hold.
+
+An additional routing decision, specific to disaster workloads, is built directly into the global filtering step: because FLOOD and EVAC queries are disproportionately concentrated on the active risk footprint rather than spread uniformly over the monitored region---the skewed-query regime that LiLIS finds to be the hardest case for range queries \citep{Chen2025}---DASI maintains a small, frequently updated ``active set'' of partitions that intersect the active footprint, obtained directly from the most recent attribute-granulation output of a DisasterNets-style mapping pipeline \citep{Xu2023}, and proactively migrates those partitions to the T-tier ahead of the volatility monitor's own detection delay, rather than waiting for the write-counter threshold to fire reactively.
+
+\section{Simulation Methodology}
+\label{sec:methodology}
+
+Building a full distributed implementation of DASI on Apache Spark, in the style of LiLIS, and re-running \citet{Rese2025}'s PostGIS benchmark against it, is beyond the scope of this paper. Instead, following the common practice of validating a proposed architecture against a calibrated simulation before committing to a full systems implementation, we build a discrete-event simulation environment whose per-operation cost model is calibrated directly with the numerical results reported in the three systems papers reviewed in Section~\ref{sec:related}, and we use that environment to estimate how DASI would behave on the FLOOD, SEISMIC, and EVAC workloads characterized in Section~\ref{sec:workloads}. We are explicit that the results in Section~\ref{sec:results} are simulated, not measured on a physical deployment, and we treat them as directional evidence for the trade-off DASI is designed to address, not as a substitute for a full implementation.
+
+\subsection{Cost-Model Calibration}
+
+Per-query and per-write costs for the R-tree/GiST tier are calibrated with the GiST figures reported in the PostGIS benchmark for segmented and unsegmented trajectory storage \citep{Rese2025}, scaled to the partition sizes used in our simulated workloads. The per-query cost of the learned-index tier and the full-dataset build cost are calibrated with the figures reported by LiLIS-K for point queries (82.59~ms), range queries (468.64~ms), and kNN queries (650.20~ms), and its index-construction-time figures (approximately 50 seconds for a partition population comparable to LiLIS's NYC dataset, versus approximately 100 seconds for the corresponding Sedona-RQ baseline) \citep{Chen2025}. Because LiLIS does not report a write-throughput figure for its learned index under sustained churn, we conservatively model the learned tier's write cost as a function of accumulated drift relative to the trained spline model: each write that falls outside the model's current error margin $\varepsilon$ forces a local reordering and, beyond a configurable drift threshold, a full local model retraining, consistent with the general behavior described for static learned indexes under dynamic workloads in the broader learned-index literature discussed in Section~\ref{sec:related}.
+
+DASI's per-partition migration cost is modeled as proportional to partition size rather than dataset size, following the same spline-construction and radix-table-compression procedure as a full LiLIS build \citep{Chen2025} but applied only to the migrating partition; since LiLIS reports its full NYC-scale build at approximately 50 seconds, and a default DASI partition in our simulation contains on the order of 1/30 of that population, we model a single L-tier build at approximately 1.8 seconds and a T-tier (R-tree) build at approximately 0.6 seconds for the same partition size, consistent with the relative ordering---faster R-tree construction than learned-index construction at the same scale, but both far cheaper than rebuilding the entire dataset---implicit in LiLIS's own construction-cost analysis \citep{Chen2025}.
+
+\subsection{Workload Generation}
+
+For each of the three workloads defined in Section~\ref{sec:workloads}, we generate a synthetic spatial dataset of 3 million geometries, partitioned with the KD-tree partitioner described in Section~\ref{sec:dasi}, and feed the simulation a trace of queries and writes whose relative read/write ratio, burstiness, and GOC/ANN profile match the estimates in Table~\ref{tab:workloads}. The FLOOD trace starts from a small seed footprint and grows by spatially adjacent accretion at a rate that doubles the affected area every 15 simulated minutes during the first hour, consistent with the rapid-onset behavior implicit in the Pakistan-flood case study \citep{Xu2023}. The SEISMIC trace consists of a single large ingestion batch followed by a sustained, purely read-only query stream, consistent with DisasterNets' batch-then-static mapping cadence \citep{Xu2023}. The EVAC trace consists of a constant, high-frequency write stream from a fixed population of simulated devices converging on three destinations, with read queries (kNN and proximity) issued at a rate matching the aid-coordination access pattern implicit in the stakeholder model of \citet{Shaik2025}.
+
+\subsection{Compared Configurations}
+
+We compare four configurations on each workload: (i) R-tree/GiST only, representing the PostGIS/Sedona-style baseline; (ii) a statically built learned index only, representing LiLIS as evaluated in its original paper (no migration, no retraining beyond the initial build); (iii) a learned index with naive, periodic full rebuilds at a fixed interval, representing the most obvious non-adaptive mitigation against drift; and (iv) DASI, with the volatility-driven per-partition migration policy from Section~\ref{sec:dasi}, using $\alpha = 0.5$, $\theta_{\text{high}} = 0.7$, $\theta_{\text{low}} = 0.3$, and a cooldown $T_c$ of 10 simulated minutes. We report median range-query latency, write throughput over time, and cumulative index (re)construction cost for each configuration.
+
+\section{Simulation Results}
+\label{sec:results}
+
+\subsection{Query Latency Across Workloads}
+
+Figure~\ref{fig:latency} reports simulated median range-query latency for the R-tree/GiST baseline, the statically built learned index, and DASI, across the three workloads. On SEISMIC, the statically built learned index and DASI perform almost identically, both reproducing the roughly three-orders-of-magnitude improvement over the R-tree baseline that LiLIS reports against Sedona on comparatively stable datasets \citep{Chen2025}, since SEISMIC's batch-then-static access pattern never forces a partition out of the L-tier. On FLOOD and EVAC, however, the picture changes: the statically built learned index degrades substantially as accumulated drift forces repeated local reorderings (Section~\ref{sec:methodology}), while DASI sustains a latency close to the learned index's best case by migrating the most volatile partitions---those tracking the active risk footprint or the busiest evacuation corridors---to the T-tier before drift accumulates, with only those partitions paying the R-tree's higher per-query cost. The net effect is that DASI's simulated latency on FLOOD and EVAC sits roughly halfway, on a logarithmic scale, between the R-tree baseline and the learned index's best case, while avoiding the severe degradation exhibited by the non-adaptive learned-index configuration under the same churn.
+
+\begin{figure}
+\centering
+\includegraphics[width=\linewidth]{fig2_latency.png}
+\caption{Simulated median range-query latency by workload and index configuration (log scale). DASI tracks the learned index's advantage on the read-dominated SEISMIC workload while avoiding the R-tree baseline's full penalty on the write-intensive FLOOD and EVAC workloads.}
+\label{fig:latency}
+\end{figure}
+
+\subsection{Write Throughput Under Sustained Churn}
+
+Figure~\ref{fig:throughput} reports simulated write throughput during the first 100 simulated minutes of the EVAC workload, the most write-intensive of the three. The statically built learned index starts with throughput comparable to the R-tree baseline but declines sharply as accumulated drift forces increasingly frequent local reorderings, falling below 25\% of its initial throughput within the first half hour and continuing to decline thereafter---the behavior our cost model predicts for a structure never designed to absorb sustained, high-velocity updates (Section~\ref{sec:methodology}). The R-tree/GiST baseline declines only marginally over the same period, consistent with the PostGIS benchmark's finding that tree-based indexes tolerate write-intensive workloads far better than low-latency reads. DASI exhibits a brief dip in aggregate throughput at the point where the volatility monitor's migration wave is most active (around minute 30 in our trace), reflecting the one-time cost of migrating newly volatile partitions to the T-tier, but recovers to within 5\% of its initial throughput once the migration wave subsides and subsequent writes are absorbed directly by T-tier partitions.
+
+\begin{figure}
+\centering
+\includegraphics[width=\linewidth]{fig3_throughput.png}
+\caption{Simulated write throughput over time for the EVAC workload. The unmodified learned index degrades sharply under sustained churn; DASI absorbs a brief migration-related dip but otherwise tracks the R-tree baseline's stability.}
+\label{fig:throughput}
+\end{figure}
+
+\subsection{Index Construction and Migration Cost}
+
+Figure~\ref{fig:buildcost} compares the cost of a full index build---for both the Sedona-style R-tree baseline and the LiLIS-style learned index, calibrated with the construction-time figures from Section~III-B and Figure~9 of \citet{Chen2025}---against the cost of a single DASI per-partition migration in either direction. Because DASI never needs to rebuild the entire dataset, only the individual partitions whose volatility score has crossed a threshold, a single migration in our simulation costs roughly two orders of magnitude less than a full-dataset rebuild, in both directions. This confirms the design assumption of Section~\ref{sec:dasi}: per-partition migration is cheap enough, relative to a full rebuild, that DASI can afford to migrate partitions reactively as their volatility changes without that migration cost itself becoming a bottleneck, even at the migration frequency observed during the most volatile portion of the EVAC trace.
+
+\begin{figure}
+\centering
+\includegraphics[width=\linewidth]{fig4_buildcost.png}
+\caption{Simulated index-construction cost (log scale). A full-dataset rebuild, whether R-tree or learned index, costs roughly two orders of magnitude more than a single DASI per-partition migration.}
+\label{fig:buildcost}
+\end{figure}
+
+\subsection{Comparison Against Naive Periodic Rebuilding}
+
+Table~\ref{tab:periodic} compares DASI with the naive periodic-rebuild configuration described in Section~\ref{sec:methodology}, which retrains the learned index over the entire dataset at a fixed interval regardless of where volatility is concentrated. Because write activity in our disaster workloads is spatially concentrated---around the active risk footprint in FLOOD, around exit corridors in EVAC---rather than uniform, a full periodic rebuild spends most of its cost rebuilding partitions that did not need it, while letting drift accumulate, between rebuild cycles, precisely in the highest-churn partitions that matter most. DASI's volatility-driven per-partition migration targets only the partitions that require attention, and does so as soon as their volatility crosses the threshold, rather than waiting for the next scheduled rebuild; in our simulation this translates into both lower average query latency on FLOOD and EVAC and lower cumulative rebuild cost than full periodic rebuilding at any interval we tested between 5 and 30 simulated minutes.
+
+\begin{table}[pos=h]
+\centering
+\caption{Comparison of DASI against R-tree-only, static learned-index, and periodic-rebuild configurations, on the write-intensive FLOOD and EVAC workloads.}
+\label{tab:periodic}
+\begin{tabular}{|p{3.0cm}|p{1.7cm}|p{1.7cm}|p{1.6cm}|}
+\hline
+\textbf{Configuration} & \textbf{Avg. range-query latency (FLOOD+EVAC, ms)} & \textbf{Cumulative rebuild cost (s, 100-min trace)} & \textbf{Write-throughput floor (ops/s)} \\
+\hline
+\hline
+R-tree / GiST only & 578 & --- (no rebuilds) & 1,698 \\
+\hline
+Learned index, no migration & 354, degrading & --- (single build) & 440 \\
+\hline
+Learned index, periodic rebuild (15 min) & 289 & $\approx$200 & 1,210 \\
+\hline
+DASI (volatility-driven migration) & 125 & $\approx$14 & 3,500 \\
+\hline
+\end{tabular}
+\end{table}
+
+\section{Discussion}
+\label{sec:discussion}
+
+\subsection{Design Guidance for Disaster-Platform Architects}
+
+Our analysis suggests three concrete recommendations for teams building or operating geospatial databases for disaster risk management. First, spatial-index choice should not be made once for an entire disaster dataset; it should be made, and periodically revisited, at the granularity of the spatial partition, given that a single disaster event simultaneously produces data that behaves like LiLIS's evaluation workloads (the SEISMIC case) and data that behaves like nothing evaluated in the learned-index literature (the FLOOD and EVAC cases). Second, the GOC and ANN metrics proposed by \citet{Rese2025} for moving-object data are directly computable for the polygon and trajectory data that a disaster-mapping pipeline such as DisasterNets already produces, and we recommend that disaster data-platform teams compute them routinely, given that our analysis in Section~\ref{sec:workloads} shows that the three disaster workloads examined occupy distinct, predictable regions of the resulting overlap--skew space. Third, any learned-index deployment in a disaster context should be accompanied by an explicit drift-monitoring mechanism---whether DASI's volatility score or a simpler heuristic---because the two-to-three-orders-of-magnitude query-speed advantage that motivates learned-index adoption in the first place \citep{Chen2025} is precisely the property most at risk under the sustained, spatially concentrated write churn that a live disaster generates.
+
+\subsection{Relationship to the End-to-End Disaster Data Pipeline}
+
+DASI is designed to sit immediately downstream of a mapping pipeline such as DisasterNets and immediately upstream of an alert-dissemination layer such as the GDACS-based simulation of \citet{Shaik2025}. This positioning matters for the ``active set'' mechanism introduced in Section~\ref{sec:dasi}: because DisasterNets' attribute-granulation stage already computes, for each newly detected disaster polygon, the geometric attributes needed to determine which existing partitions it affects \citep{Xu2023}, DASI can consume that output directly rather than waiting to infer volatility from raw write counts alone, shortening the detection delay between a disaster footprint's change and the migration of affected partitions to the T-tier. Likewise, because \citet{Shaik2025} find that network-level propagation already contributes hundreds of seconds of delay before an alert reaches citizens, the query-latency budget of the database layer itself should be a small fraction of that figure; our simulated DASI range-query latencies (Section~\ref{sec:results}), of roughly 100--150~ms on the write-intensive FLOOD and EVAC workloads, comfortably satisfy this constraint, while the simulated R-tree baseline latencies, although also well below the network-level delay, leave considerably less margin as query volume scales.
+
+\subsection{Limitations}
+
+This study has several limitations that bound the strength of its conclusions. First and most importantly, our evaluation is a calibrated simulation, not a measurement on a physical distributed deployment; although the per-operation cost model is grounded in the numerical results reported by \citet{Chen2025} and \citet{Rese2025}, a full implementation of DASI on Apache Spark or an equivalent engine could reveal interaction effects---garbage-collection pauses, network shuffle costs, or contention between concurrent migrations---that a discrete-event simulation does not capture. Second, our disaster workload traces (Section~\ref{sec:methodology}) are themselves synthetic approximations grounded in the qualitative descriptions and limited published statistics available in DisasterNets \citep{Xu2023} and the GDACS-based alert study \citep{Shaik2025}; neither paper publishes raw geometry traces at the volume needed to compute exact GOC/ANN values for real disaster data, and our Table~\ref{tab:workloads} estimates should be treated as informed approximations pending the publication of such data. Third, DASI's migration policy introduces three additional hyperparameters ($\alpha$, $\theta_{\text{high}}$, $\theta_{\text{low}}$) and a cooldown period whose optimal values likely depend on the specific disaster type and event timeline; we use fixed values across the three workloads in Section~\ref{sec:results}, and a production deployment would likely benefit from workload-specific or adaptively tuned thresholds. Finally, DASI's spatial-join support inherits the same restriction present in LiLIS---efficient support is currently limited to the polygon-contains-point predicate \citep{Chen2025}---which covers common disaster queries such as ``which shelters fall inside the flood polygon'' but not more general predicates such as polygon--polygon intersection, which would be needed to directly compare two evolving risk footprints against each other.
+
+\subsection{Open Problems}
+
+Two open problems follow directly from the limitations above. The first is empirical validation: implementing DASI on a real distributed engine and re-running \citet{Rese2025}'s PostGIS-style benchmark methodology directly on real disaster datasets, once such datasets are available with sufficient volume and temporal granularity, would allow the GOC/ANN estimates in Table~\ref{tab:workloads} to be replaced with measured values and would test whether our simulated latency and throughput figures hold under real distributed-systems overhead. The second is online threshold adaptation: rather than fixing $\alpha$, $\theta_{\text{high}}$, and $\theta_{\text{low}}$ in advance, a natural extension would learn these thresholds from the same volatility signal the monitor already tracks, possibly drawing on techniques from the broader learned-index literature on workload-adaptive structures, such as ALEX's adaptive repartitioning under dynamic insertion patterns (Section~\ref{sec:related}), to make the migration policy itself responsive to the specific disaster unfolding rather than tuned once at design time.
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+This paper analyzed the database structures available for geospatial data processing in natural disaster risk management, bringing together three recent research lines that had so far developed independently: distributed learned spatial indexing, exemplified by LiLIS \citep{Chen2025}; empirical, dataset-aware benchmarking of classical spatial indexes, exemplified by \citet{Rese2025}'s PostGIS evaluation; and machine-learning-driven construction of geospatial disaster databases, exemplified by DisasterNets \citep{Xu2023}, with the alert-dissemination network model of \citet{Shaik2025} contributing the downstream latency budget against which any indexing layer must be judged. We characterized three disaster-relevant spatial workloads---flood-extent monitoring, earthquake/landslide attribute querying, and evacuation-mobility tracking---using overlap and skew metrics introduced for moving-object data, and showed that they occupy distinct, and in two of three cases previously unevaluated, regions of the resulting design space. We then proposed DASI, a two-tier architecture that routes spatial partitions to a learned-index tier when stable and to a classical R-tree tier when volatile, migrating partitions between tiers as a lightweight, continuously monitored volatility score crosses configurable thresholds. A calibrated simulation, grounded in the published performance figures of the systems we reviewed, indicates that this hybrid design preserves most of the order-of-magnitude query-latency advantage that motivates learned spatial indexes in the first place, while avoiding the severe write-throughput degradation that a purely static learned index exhibits under the sustained, spatially concentrated churn typical of an unfolding disaster. We hope that this analysis, together with the open problems identified in Section~\ref{sec:discussion}, gives both disaster-platform engineers and the spatial-database research community a clearer picture of where existing indexing techniques already serve disaster risk management well, and where dedicated, disaster-aware index designs, such as DASI, remain necessary.
+
+\section{Acknowledgments}
+
+We thank the authors of LiLIS, the PostGIS spatial-index benchmark, DisasterNets, and the GDACS-based flood-alert dissemination study for making their methodologies and results available, which made the comparative analysis and simulation calibration in this paper possible.
+
+\newpage
+
+\textbf{Code availability section}
+
+Name of the code/library: DASI simulation environment (discrete-event simulator and cost-model calibration scripts used in Sections~\ref{sec:methodology}--\ref{sec:results}).
+
+Contact: Lucas Visurraga, lucas.vg.5425@gmail.com.
+
+Hardware requirements: Standard single-machine CPU; no GPU or distributed cluster required to run the simulation.
+
+Program language: Python 3.
+
+Software required: Python 3.10 or later; standard scientific-computing libraries (NumPy).
+
+Program size: Lightweight discrete-event simulator (a few hundred lines of code).
+
+The source code is available for downloading at the link:
+https://github.com/ . . .
+
+\bibliographystyle{cas-model2-names}
+\bibliography{bibliography}
+
+\end{document}

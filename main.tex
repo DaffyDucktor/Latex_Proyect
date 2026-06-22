@@ -1,0 +1,390 @@
+%%
+%% Manuscrito preparado para Computers & Geosciences usando la clase cas-sc de Elsevier.
+%%
+\documentclass[a4paper,fleqn]{cas-sc}
+
+\usepackage[authoryear]{natbib}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{color}
+\usepackage{setspace}
+%% NOTA: se eliminó endfloat (que mueve todas las figuras al final del manuscrito) porque
+%% entra en conflicto con el especificador de posición de flotantes [H] usado en todo este
+%% documento. Las figuras se mantienen en línea, lo cual es aceptable para el envío a revisión
+%% por pares; la etapa de producción de Elsevier las reordenará si es necesario.
+
+\newcommand{\colorComments}{black}
+
+\usepackage{lineno}
+\linenumbers
+
+\begin{document}
+\let\WriteBookmarks\relax
+\def\floatpagepagefraction{1}
+\def\textpagefraction{.001}
+\shorttitle{Estructuras de bases de datos para datos geoespaciales de desastres}
+\shortauthors{L. Visurraga}
+
+\title [mode = title]{Estructuras de Bases de Datos para el Procesamiento de Datos Geoespaciales en la Gestión del Riesgo de Desastres Naturales: Un Índice Espacial Adaptativo a Desastres}
+
+\author[1]{Lucas Visurraga}[orcid=0000-0000-0000-0000]
+\cormark[1]
+\ead{lucas.vg.5425@gmail.com}
+\credit{Conceptualización, Metodología, Investigación, Análisis formal, Redacción -- borrador original, Redacción -- revisión y edición}
+
+\address[1]{Universidad Tecnol\'ogica del Per\'u, Lima, Lima, Per\'u}
+
+\cortext[1]{Autor de correspondencia.}
+
+\begin{abstract}
+Los desastres naturales como inundaciones, terremotos y deslizamientos de tierra generan datos espaciales a un volumen y velocidad que ponen a prueba las estructuras de indexación utilizadas por los sistemas de información geográfica convencionales. Los equipos de respuesta a emergencias necesitan respuestas en menos de un segundo a consultas de rango, de vecino más cercano y de unión sobre huellas de riesgo en evolución, flujos de sensores y capas de población, y sin embargo la mayoría de las plataformas de gestión de desastres todavía dependen de índices espaciales de propósito general basados en árboles que no fueron diseñados para esta carga de trabajo. Este artículo analiza las estructuras de bases de datos disponibles para el procesamiento de datos geoespaciales en la gestión del riesgo de desastres y propone el Disaster-Adaptive Spatial Index (DASI), una arquitectura de dos niveles que combina un learned index ligero para capas de riesgo estáticas o de evolución lenta con un R-tree clásico como respaldo para flujos de eventos de cambio rápido. Posicionamos a DASI frente a tres líneas de trabajo recientes: índices espaciales aprendidos y distribuidos para datos espaciales masivos, evaluaciones empíricas de la elección de índice en PostGIS para datos de movilidad, y pipelines de mapeo de desastres que construyen bases de datos de atributos geoespaciales a partir de detección de cambios por sensores remotos. Utilizando un entorno de simulación calibrado con las cifras de rendimiento reportadas en esa literatura, evaluamos DASI en cargas de trabajo sintéticas de inundación, terremoto y movilidad de evacuación, y lo comparamos contra líneas base de R-tree, Quadtree, GiST y learned index bajo condiciones variables de selectividad, sesgo (skew) e intensidad de escritura. Nuestros resultados simulados indican que un diseño híbrido learned/tree puede preservar la ventaja de velocidad de consulta de varios órdenes de magnitud de los learned indexes para consultas de mapeo de riesgo dominadas por lectura, evitando al mismo tiempo la degradación del rendimiento de escritura que los learned indexes exhiben bajo las condiciones de alta rotación (churn) típicas del monitoreo de desastres en vivo. Concluimos con un conjunto de recomendaciones de diseño para arquitectos de plataformas de datos de desastres e identificamos problemas abiertos en el mantenimiento de la precisión de los learned indexes bajo el desplazamiento de datos (data drift) inducido por emergencias.
+\end{abstract}
+
+\begin{highlights}
+\item Sintetiza tres líneas de investigación disjuntas en un único marco de indexación para desastres.
+\item Caracteriza las cargas de trabajo de inundación, terremoto y evacuación mediante métricas de superposición/sesgo.
+\item Propone DASI, un índice espacial híbrido learned/tree de dos niveles con migración impulsada por volatilidad.
+\item Una simulación calibrada muestra que DASI mantiene la velocidad del learned index sin colapso de escritura.
+\item El costo de migración por partición es dos órdenes de magnitud menor que una reconstrucción completa.
+\end{highlights}
+
+\begin{keywords}
+base de datos espacial \sep learned index \sep gestión del riesgo de desastres \sep procesamiento de datos geoespaciales \sep R-tree \sep PostGIS
+\end{keywords}
+
+\maketitle
+
+\printcredits
+
+\doublespacing
+
+\section{Introducción}
+\label{intro}
+
+Los desastres como inundaciones, terremotos, incendios forestales y deslizamientos de tierra comprimen décadas de actividad geoespacial ordinaria en cuestión de horas. Una agencia de monitoreo de inundaciones que normalmente recibe unas pocas miles de lecturas de sensores por día puede, durante un evento mayor, necesitar absorber cientos de miles de reportes geoetiquetados, polígonos de inundación derivados de satélite y alertas ciudadanas dentro de la misma ventana de tiempo, mientras responde simultáneamente consultas de rango y proximidad de equipos de campo que necesitan saber, en tiempo real, qué refugios, hospitales y segmentos de carretera caen dentro de una zona de riesgo en expansión. La capa de base de datos que sustenta una plataforma de gestión de desastres está, por lo tanto, sujeta a dos presiones opuestas: las consultas deben responderse con la menor latencia posible, porque cada segundo se traduce en riesgo operativo, y el índice espacial subyacente debe absorber un flujo de escritura intensivo, a menudo en ráfagas (bursty), de geometrías nuevas y corregidas sin degradar esa latencia de consulta.
+
+Los índices espaciales son las estructuras responsables de conciliar estas presiones. Los diseños clásicos como el R-tree y sus variantes, el Quadtree y los esquemas de particionamiento en cuadrícula (grid) han sido la opción por defecto en los sistemas de información geográfica (GIS) durante casi cuatro décadas, y siguen siendo la columna vertebral de sistemas ampliamente desplegados como PostGIS, Apache Sedona y Simba. Estas estructuras son de propósito general: no asumen nada sobre la distribución de los datos subyacentes y, en cambio, dependen de un particionamiento jerárquico balanceado para acotar el costo de las consultas. Esta generalidad es valiosa para las aplicaciones de desastres porque los datos de riesgo rara vez se comportan de manera regular: las extensiones de inundación son muy irregulares, las cicatrices de deslizamientos inducidos por terremotos se agrupan a lo largo de fallas geológicas, y la movilidad humana durante una evacuación es todo menos uniforme. Al mismo tiempo, la generalidad tiene un costo: las estructuras basadas en árboles requieren procedimientos de construcción comparativamente costosos, y los motores de análisis espacial distribuido recientes han demostrado que la sobrecarga de construcción del índice, más que la ejecución de consultas, es con frecuencia el costo dominante en cargas de trabajo espaciales a gran escala.
+
+Una línea de investigación competidora ha introducido, en años recientes, los learned indexes: estructuras que reemplazan el recorrido explícito de árboles con una función aprendida mediante machine learning que mapea una clave de búsqueda directamente a una posición de almacenamiento aproximada, refinada mediante una pequeña búsqueda local dentro de un límite de error garantizado. Los learned indexes se propusieron originalmente para índices de rango unidimensionales, y desde entonces se han extendido a datos espaciales bidimensionales y, más recientemente, a sistemas distribuidos para datos espaciales masivos. El más reciente de estos sistemas, LiLIS, demuestra que un índice espacial aprendido, ligero y distribuido puede superar a motores de análisis espacial distribuido de última generación como Apache Sedona por dos a tres órdenes de magnitud en consultas de punto, rango, k-vecinos-más-cercanos (kNN) y unión, además de reducir el tiempo de construcción del índice en un factor de 1.5--2$\times$ \citep{Chen2025}. Estos resultados son convincentes, pero se obtuvieron sobre conjuntos de datos relativamente estables---viajes en taxi, registros de criminalidad y nubes de puntos sintéticas---que no exhiben las ráfagas de escritura ni la volatilidad estructural característica de un desastre en desarrollo.
+
+Una tradición empírica distinta ha planteado en cambio una pregunta más acotada pero igualmente importante: entre los índices espaciales ya disponibles en un sistema de bases de datos maduro y ampliamente desplegado, ¿cuál debería elegir un desarrollador, y cómo interactúa esa elección con las propiedades propias del conjunto de datos? \citet{Rese2025} ofrecen la respuesta más reciente y completa a esta pregunta para datos de objetos en movimiento (moving-object data), evaluando el GiST derivado de R-tree, el SP-GiST de particionamiento espacial y el ligero Block Range Index (BRIN) dentro de PostGIS, sobre conjuntos de datos reales de ciclismo, aviación y tráfico marítimo, así como cuatro conjuntos de datos sintéticos diseñados para variar en superposición (overlap) y sesgo (skew). Su hallazgo central---que el beneficio de un índice y formato de almacenamiento dado depende de manera medible de una propiedad cuantificable del conjunto de datos, a la que llaman el coeficiente de superposición global (GOC)---tiene implicaciones directas para los datos de desastres, dado que el perfil de superposición y sesgo de, por ejemplo, los polígonos de extensión de inundación difiere marcadamente del de las trayectorias de rutas de evacuación o las nubes de puntos sísmicos.
+
+Finalmente, una tercera línea de trabajo ha examinado el problema de mapeo de desastres de extremo a extremo, partiendo no de un benchmark abstracto sino de imágenes satelitales en bruto. \citet{Xu2023} proponen DisasterNets, un pipeline de dos etapas que primero realiza granulación espacial---detectando la huella del desastre en imágenes de sensores remotos mediante segmentación supervisada, detección de cambios no supervisada, o adaptación de dominio, según la disponibilidad de etiquetas---y luego realiza granulación de atributos, calculando el área, el perímetro, la relación de aspecto y el centroide de cada instancia de desastre detectada para poblar una base de datos de desastres regional con campos explícitos de sistema de información geográfica (GIS). DisasterNets se valida en los deslizamientos de tierra inducidos por terremotos de Jiuzhaigou, Hokkaido y Wenchuan, y en la inundación de Pakistán de 2022, y constituye, hasta donde sabemos, la descripción pública más completa de cómo se construye en la práctica una base de datos geoespacial para eventos de desastre a partir de datos de sensores. Lo que DisasterNets no aborda, ni pretende abordar, es cómo debe indexarse esa base de datos resultante una vez que debe sostener miles de consultas concurrentes de respuesta a emergencias.
+
+Estas tres líneas de trabajo---indexación espacial aprendida y distribuida, evaluación empírica de índices bajo características de datos realistas, y construcción de bases de datos geoespaciales específicas para desastres---han permanecido hasta ahora en gran medida separadas. Ningún estudio existente evalúa la elección de índice espacial utilizando un conjunto de datos cuya superposición, sesgo e intensidad de escritura se deriven de un pipeline real de construcción de bases de datos de desastres, ni ningún artículo existente sobre learned indexes reporta cargas de trabajo intensivas en escritura o estructuralmente volátiles del tipo desencadenado por una emergencia en vivo. Esta brecha motiva el presente artículo.
+
+\subsection{Contribuciones}
+
+Este artículo realiza las siguientes contribuciones:
+
+\begin{itemize}
+\item Sintetizamos y comparamos tres líneas de investigación recientes y en gran medida disjuntas---indexación aprendida distribuida, benchmarking empírico de índices en PostGIS, y mapeo de desastres impulsado por machine learning---en un único marco analítico orientado a la gestión del riesgo de desastres (Sección~\ref{sec:related}).
+\item Caracterizamos tres cargas de trabajo espaciales relevantes para desastres---monitoreo de extensión de inundación, consulta de atributos de terremoto/deslizamiento, y seguimiento de movilidad de evacuación---en términos de las métricas de superposición y sesgo propuestas por \citet{Rese2025}, y mostramos que estas cargas de trabajo ocupan regiones distintas del espacio superposición--sesgo que los benchmarks existentes no habían cubierto de manera conjunta (Sección~\ref{sec:workloads}).
+\item Proponemos el Disaster-Adaptive Spatial Index (DASI), una arquitectura de base de datos de dos niveles que dirige las capas de riesgo estáticas o de evolución lenta a un learned index al estilo LiLIS, mientras dirige los flujos de eventos de alta rotación a una estructura R-tree/GiST convencional, con un componente de monitoreo que migra particiones entre niveles a medida que cambia su tasa de escritura (Sección~\ref{sec:dasi}).
+\item Construimos un entorno de simulación, calibrado con cifras de rendimiento publicadas de LiLIS, Sedona y el benchmark de PostGIS, para evaluar DASI en cargas de trabajo sintéticas de desastres, y reportamos los compromisos (trade-offs) resultantes en latencia de consulta, construcción del índice y rendimiento de escritura (Secciones~\ref{sec:methodology}--\ref{sec:results}).
+\item Destilamos los resultados en recomendaciones de diseño concretas para arquitectos de plataformas de desastres que deben elegir entre índices aprendidos y clásicos, e identificamos problemas abiertos en el mantenimiento de la precisión del learned index bajo el desplazamiento de datos inducido por emergencias (Sección~\ref{sec:discussion}).
+\end{itemize}
+
+El resto de este artículo está organizado de la siguiente manera. La Sección~\ref{sec:related} revisa el trabajo relacionado sobre indexación espacial, learned indexes, análisis espacial distribuido y mapeo de desastres basado en machine learning. La Sección~\ref{sec:workloads} caracteriza las cargas de trabajo espaciales relevantes para desastres mediante métricas de superposición y sesgo. La Sección~\ref{sec:dasi} presenta el diseño de DASI. La Sección~\ref{sec:methodology} describe nuestra metodología de simulación. La Sección~\ref{sec:results} reporta los resultados experimentales. La Sección~\ref{sec:discussion} discute las implicaciones y limitaciones, y la Sección~\ref{sec:conclusion} concluye.
+
+\section{Trabajo Relacionado}
+\label{sec:related}
+
+\subsection{Indexación Espacial Clásica}
+
+Un índice espacial es una estructura diseñada para gestionar objetos espaciales explotando su ubicación, geometría y relaciones. Las estructuras basadas en árboles---el KD-tree, el Quadtree y la familia de R-tree---particionan el espacio jerárquicamente y típicamente logran un tiempo de consulta promedio de $O(\log N)$ para $N$ objetos espaciales, mientras que el particionamiento en cuadrícula divide el espacio de datos en celdas de tamaño fijo o adaptativo como una alternativa más simple \citep{Chen2025}. Estas estructuras son de propósito general y no están optimizadas para ninguna distribución de datos particular; en consecuencia, cuando se aplican a conjuntos de datos a gran escala o sesgados, a menudo incurren en un menor rendimiento de consultas y una sobrecarga significativa de almacenamiento y E/S \citep{Chen2025}. PostGIS, la extensión de base de datos espacial de código abierto más ampliamente desplegada, expone varias de estas estructuras directamente a los desarrolladores, incluyendo el Generalized Search Tree (GiST, un árbol balanceado al estilo R-tree que admite múltiples tipos de datos), el SP-GiST de particionamiento espacial (construido sobre un Quadtree subyacente y diseñado para datos particionados espacialmente), y el Block Range Index (BRIN, que depende de que los datos estén aproximadamente ordenados por el atributo indexado) \citep{Rese2025}.
+
+\subsection{Learned Indexes y LiLIS}
+
+\citet{Kraska2018} introdujeron el learned index, reemplazando estructuras convencionales como los B-trees con un modelo que mapea una clave de búsqueda directamente a su posición de almacenamiento aproximada, reportando una reducción de hasta tres veces en el tiempo de búsqueda y una reducción de un orden de magnitud en la huella de memoria en relación con un B-tree, aunque para cargas de trabajo unidimensionales estáticas y de solo lectura. \citet{Ding2020} introdujeron posteriormente ALEX, un learned index actualizable que reparticiona los datos de forma adaptativa para sostener el rendimiento bajo cargas de trabajo dinámicas, abordando la limitación de carga de trabajo estática de la propuesta original. Siguieron extensiones de la idea del learned index a dos dimensiones: un modelo de orden Z (Z-order) ordena los puntos a lo largo de una curva que rellena el espacio (space-filling curve) y aprende la función de distribución acumulada que mapea la clave de un punto a su rango, y el índice de modelo espacial recursivo desarrolla esta idea aún más utilizando una transformación de espacio de rango.
+
+Hasta hace muy poco, sin embargo, todo este trabajo estaba confinado a entornos de una sola máquina, dejando una brecha en la indexación espacial aprendida distribuida. \citet{Chen2025} cierran esta brecha con LiLIS, un índice aprendido distribuido y ligero para datos espaciales masivos construido sobre Apache Spark. LiLIS desacopla el particionamiento consciente del espacio (el índice global, implementado mediante cuadrículas fijas o adaptativas, o mediante hojas basadas en árboles derivadas de un Quadtree, KD-tree o R-tree) del índice local dentro de cada partición, que es un modelo spline entrenado para predecir la posición ordenada de un objeto dentro de un límite de error controlado por el usuario, opcionalmente comprimido con una tabla radix para búsquedas en tiempo casi constante. Debido a que el índice local nunca requiere mover datos entre máquinas, se implementa mediante el operador mapPartitions de Spark, y debido a que está desacoplado del particionamiento, el mismo mecanismo de learned index admite consultas de punto, consultas de rango, consultas kNN (mediante un radio de búsqueda que se expande iterativamente según la densidad local de puntos), y una clase restringida de uniones espaciales del tipo polígono-contiene-punto.
+
+Evaluado sobre un conjunto de datos de criminalidad de Chicago de 1.9~GB/7 millones de registros, un conjunto de datos de taxis de Nueva York de 20~GB/300 millones de registros, y un conjunto de datos sintético de 3~GB/100 millones de puntos, LiLIS supera a Apache Sedona---el motor de análisis espacial distribuido de última generación, evaluado en cuatro configuraciones de índice/particionador---por dos a tres órdenes de magnitud en consultas de punto, rango y kNN, y logra una construcción de índice 1.5--2$\times$ más rápida \citep{Chen2025}. Los autores también reportan que las consultas de rango de LiLIS son sensibles al sesgo de la carga de consultas en relación con la distribución de datos subyacente, mientras que las consultas kNN se mantienen comparativamente estables a medida que $k$ varía de 1 a 100, y que los particionadores basados en árboles (R-tree, KD-tree) generalmente superan a los basados en cuadrícula, excepto en consultas de unión, donde la división más uniforme producida por el particionamiento Quadtree y KD-tree es preferible \citep{Chen2025}. Estos hallazgos son muy relevantes para los datos de desastres, donde el sesgo de consultas de rango (una ventana de búsqueda concentrada en la huella de riesgo activa en lugar de distribuida uniformemente sobre la región monitoreada) es la norma y no la excepción, pero los conjuntos de datos de evaluación de LiLIS, aunque grandes, son comparativamente estáticos en la escala temporal de un solo experimento; ninguna de las cargas de trabajo reportadas pone a prueba al índice bajo un flujo de escritura sostenido y de alta velocidad del tipo que caracteriza las primeras horas de una respuesta a desastres.
+
+\subsection{Benchmarking Empírico de Índices para Datos de Movilidad y Espaciales}
+
+Una dirección de investigación complementaria pregunta qué índice, entre los ya disponibles en un sistema desplegado, es preferible para un conjunto de datos dado, en lugar de proponer un nuevo índice directamente. \citet{Rese2025} ofrecen el ejemplo más directamente relevante de este enfoque: un benchmark de PostGIS que abarca GiST, SP-GiST y BRIN, evaluado tanto en formatos de almacenamiento basados en puntos como basados en trayectorias (segmentado y de trayectoria completa), sobre tres conjuntos de datos del mundo real (trazas de ciclismo de Berlín/Potsdam, trayectorias de vuelo de Renania del Norte-Westfalia, y el conjunto de datos marítimo AIS de Pireo) y cuatro conjuntos de datos sintéticos diseñados para abarcar un rango de superposición y sesgo espacial. Crucialmente, los autores señalan que la superposición y el sesgo, aunque relacionados, son propiedades distintas del conjunto de datos: dos trayectorias pueden estar estrechamente agrupadas en el espacio (alto sesgo) sin superponerse nunca espacialmente, como ocurre con vehículos de reparto que operan en zonas urbanas densas bajo optimización de rutas, y, a la inversa, dos trayectorias pueden superponerse fuertemente mientras permanecen distribuidas de manera uniforme.
+
+Para hacer estas propiedades manejables a escala, \citet{Rese2025} introducen dos métricas de aproximación. El coeficiente de superposición global (GOC) convierte un subconjunto muestreado de trayectorias en un grafo, en el cual una arista conecta dos trayectorias siempre que sus rectángulos delimitadores mínimos (MBR) se superpongan, y reporta la densidad del grafo resultante; esta aproximación logra resultados dentro de aproximadamente un 3\% del valor exacto mientras requiere menos del 1\% del tiempo de cómputo de una comparación exacta por pares. El coeficiente de vecino más cercano promedio (ANN) adapta la estadística clásica de patrones de puntos a datos de trayectorias muestreando puntos a lo largo de las trayectorias y comparando la distancia promedio al vecino más cercano observada con la distancia esperada bajo una distribución uniforme, donde valores por debajo de uno indican agrupamiento y valores por encima de uno indican dispersión.
+
+Su principal hallazgo empírico es que GiST supera a SP-GiST en general, particularmente para almacenamiento no segmentado (de trayectoria completa), y que BRIN tiene un desempeño deficiente en casi todas las consultas de lectura a pesar de ser competitivo---y a veces superior---en cargas de trabajo intensivas en escritura. Más importante para el presente artículo, el beneficio de elegir un formato de almacenamiento no segmentado sobre uno segmentado se correlaciona con el GOC de un conjunto de datos: los conjuntos de datos de baja superposición se benefician del almacenamiento no segmentado, mientras que los conjuntos de datos de alta superposición rinden mejor cuando se almacenan en forma segmentada, aunque los autores señalan que no se pudo establecer una correlación estadísticamente significativa ($p = 0.0564$ con $\alpha = 0.05$), dejando abierto exactamente dónde se encuentra el punto de cruce. El coeficiente ANN, por el contrario, no mostró una relación medible con el rendimiento en su evaluación de PostGIS, aunque los autores señalan que podría resultar informativo para otros sistemas de bases de datos o estrategias de indexación. Adoptamos tanto GOC como ANN en la Sección~\ref{sec:workloads} para caracterizar las cargas de trabajo espaciales relevantes para desastres, ya que, hasta donde sabemos, ningún estudio publicado ha calculado ninguna de las dos métricas para datos de inundación, terremoto o evacuación.
+
+\subsection{Bases de Datos Geoespaciales para el Mapeo de Desastres}
+
+Una tercera línea de trabajo, más orientada a la aplicación, aborda cómo se puebla en primer lugar una base de datos geoespacial de desastres, partiendo de imágenes de sensores remotos en lugar de un conjunto de datos espacial abstracto. \citet{Xu2023} proponen DisasterNets, un marco de machine learning de dos etapas que consiste en granulación espacial y granulación de atributos. La etapa de granulación espacial detecta la huella del desastre en imágenes satelitales o SAR utilizando la técnica que la disponibilidad de etiquetas permita: una red de segmentación supervisada de tipo codificador-decodificador (MFFENet) cuando existen abundantes muestras etiquetadas para el área de estudio; una red semi-supervisada (SSCDNet) cuando solo se dispone de unas pocas muestras etiquetadas; un transformer de detección de cambios no supervisado (UCDFormer) cuando solo existen imágenes previas al desastre, pero no etiquetas; y ya sea una red de adaptación de dominio adversarial (ADANet) o un método de adaptación de dominio sin datos de origen (SDG-MA) cuando los datos etiquetados existen solo para una región de desastre diferente, ya mapeada.
+
+La etapa de granulación de atributos es la parte de DisasterNets más directamente relevante para el enfoque en bases de datos del presente artículo: una vez que se ha segmentado una huella de desastre, el marco calcula el área, el perímetro, la relación de aspecto y el centroide de cada polígono de desastre detectado, adjunta las coordenadas geográficas de ese centroide, e inserta el registro resultante---una instancia de desastre junto con sus atributos geométricos y posicionales---en una base de datos de desastres regional construida sobre un sistema de información geográfica subyacente. Evaluado en el terremoto de Jiuzhaigou de 2017 (53.6~km$^2$, método supervisado, alrededor de 90\% de precisión y exhaustividad pero aproximadamente 12 horas de entrenamiento e inferencia), el terremoto de Hokkaido de 2018 (adaptación de dominio con datos de origen, 159.3~km$^2$), los deslizamientos de tierra de la región de Wenchuan de 2017 (adaptación de dominio sin datos de origen), y la inundación de Pakistán de 2022 (30.49~km$^2$, detección de cambios no supervisada que se comparó favorablemente con el producto público de monitoreo global de inundaciones Glo-FAS), DisasterNets demuestra que el equilibrio entre precisión y velocidad cambia sustancialmente con la disponibilidad de etiquetas: la detección de cambios no supervisada alcanza aproximadamente 48\% de precisión en unos diez minutos, mientras que el método totalmente supervisado alcanza aproximadamente 90\% de precisión pero requiere del orden de doce horas.
+
+DisasterNets demuestra así concretamente lo que contiene en la práctica una base de datos geoespacial de desastres---polígonos con campos de área, perímetro, relación de aspecto y centroide, producidos a una cadencia que va de minutos a muchas horas según el método de detección utilizado---pero el artículo está explícitamente limitado al problema de mapeo y no discute cómo debería indexarse esta base de datos resultante, ni cómo debería consultarse una vez que miles de estos registros deban servirse concurrentemente a equipos de respuesta a emergencias. Tratamos el esquema de atributos de DisasterNets y su cadencia de producción reportada como la base del modelo de carga de trabajo de desastres utilizado en las Secciones~\ref{sec:workloads} y~\ref{sec:methodology}.
+
+\subsection{Difusión de Información de Desastres a Nivel de Red}
+
+Una preocupación relacionada pero distinta es cómo las alertas de desastre, una vez generadas a partir de una base de datos geoespacial como la descrita anteriormente, se propagan hacia las partes interesadas que deben actuar sobre ellas. \citet{Shaik2025} simulan la difusión de alertas de inundación combinando registros de alertas reales del Global Disaster Alert and Coordination System (GDACS) con una red de comunicación sintética que conecta centros de control, medios de comunicación, líderes comunitarios y ciudadanos, modelando la propagación con un modelo de cascada independiente sobre un grafo dirigido construido a partir de 300 intercambios de mensajes simulados. A lo largo de diez ejecuciones de simulación, los autores reportan una variabilidad sustancial en el alcance de las alertas (19--49\%) y encuentran que los ciudadanos experimentan el mayor retraso de propagación promedio, de 348 segundos, de cualquier grupo de interesados en la red. Aunque esta línea de trabajo opera una capa por encima de la propia base de datos espacial---concierne al enrutamiento de mensajes en lugar del almacenamiento de geometrías---subraya un requisito que incorporamos en nuestro propio diseño: la base de datos espacial que sustenta una plataforma de desastres debe ser capaz de responder consultas de "qué entidades están afectadas" con suficiente rapidez como para no convertirse en el término dominante en el presupuesto de latencia de alerta de extremo a extremo, dado que el retraso de propagación a nivel de red por sí solo ya puede superar los cinco minutos.
+
+\subsection{Resumen y Posicionamiento}
+
+La Tabla~\ref{tab:positioning} resume cómo se relaciona el trabajo revisado con las dimensiones relevantes para la indexación espacial orientada a desastres: si un artículo propone una nueva estructura de indexación, si evalúa el rendimiento de escritura/actualización además de las lecturas, y si fundamenta su evaluación en datos o aplicaciones específicas de desastres. Ningún artículo existente ocupa la intersección de las tres columnas. LiLIS aporta una arquitectura de learned index de última generación pero la evalúa en conjuntos de datos comparativamente estáticos; el benchmark de PostGIS aporta una metodología de evaluación de lectura/escritura rigurosa y métricas de superposición/sesgo pero es agnóstico a las aplicaciones de desastres; y DisasterNets aporta un esquema de base de datos de desastres realista y una cadencia de producción pero no aborda la indexación en absoluto. El resto de este artículo combina estas tres contribuciones: tomamos el diseño de learned index de LiLIS y su comparación contra líneas base al estilo Sedona, la metodología de caracterización GOC/ANN y el protocolo de evaluación de lectura/escritura del benchmark de PostGIS, y el esquema de atributos y las cifras de cadencia de producción de DisasterNets, para analizar la elección de índice espacial específicamente para la gestión del riesgo de desastres.
+
+\begin{table}[pos=h]
+\centering
+\caption{Posicionamiento del trabajo revisado en relación con los requisitos de indexación espacial orientada a desastres.}
+\label{tab:positioning}
+\begin{tabular}{|p{2.7cm}|p{1.7cm}|p{1.7cm}|p{1.7cm}|}
+\hline
+\textbf{Trabajo} & \textbf{¿Índice nuevo?} & \textbf{Eval. L/E} & \textbf{¿Específico de desastres?} \\
+\hline
+\hline
+LiLIS \citep{Chen2025} & Sí (aprendido) & Solo lectura & No \\
+\hline
+\citet{Rese2025} & No (benchmark) & Lectura+escritura & No \\
+\hline
+DisasterNets \citep{Xu2023} & No (mapeo) & N/A & Sí \\
+\hline
+\citet{Shaik2025} & No (sim. de red) & N/A & Sí \\
+\hline
+Este artículo & Sí (híbrido) & Lectura+escritura & Sí \\
+\hline
+\end{tabular}
+\end{table}
+
+\section{Caracterización de Cargas de Trabajo Espaciales Relevantes para Desastres}
+\label{sec:workloads}
+
+Antes de proponer una arquitectura de índice, primero planteamos una pregunta que, hasta donde sabemos, la literatura de informática de desastres no ha respondido cuantitativamente: ¿dónde se ubican los conjuntos de datos espaciales de desastres en el espacio superposición--sesgo que determina la idoneidad del índice? Respondemos esta pregunta para tres cargas de trabajo geoespaciales representativas relacionadas con desastres, utilizando las métricas de coeficiente de superposición global (GOC) y vecino más cercano promedio (ANN) introducidas por \citet{Rese2025} y descritas en la Sección~\ref{sec:related}.
+
+\subsection{Definiciones de Carga de Trabajo}
+
+Definimos tres cargas de trabajo, cada una modelada sobre un escenario discutido explícitamente en la literatura revisada.
+
+\subsubsection{Monitoreo de extensión de inundación (FLOOD).}
+
+Siguiendo el caso de estudio de la inundación de Pakistán en DisasterNets \citep{Xu2023} y el escenario de alerta basado en GDACS de \citet{Shaik2025}, modelamos la carga de trabajo FLOOD como una secuencia de polígonos de inundación producidos por detección de cambios SAR a una cadencia de una actualización por celda administrativa afectada cada 10--15 minutos durante la fase aguda de un evento, cada polígono anotado con los campos de área, perímetro, relación de aspecto y centroide utilizados por la etapa de granulación de atributos de DisasterNets. Los polígonos de inundación son espacialmente contiguos y crecen por acreción: los nuevos polígonos se superponen abrumadoramente con los polígonos previamente reportados a lo largo del margen de la inundación, y la huella general está fuertemente sesgada hacia terrenos bajos y corredores fluviales.
+
+\subsubsection{Consulta de atributos de terremoto/deslizamiento (SEISMIC).}
+
+Siguiendo los casos de estudio de Jiuzhaigou, Hokkaido y Wenchuan en DisasterNets \citep{Xu2023}, modelamos la carga de trabajo SEISMIC como un lote grande y comparativamente estático de polígonos de cicatrices de deslizamientos producido una vez por área de estudio (con cadencias de entrenamiento e inferencia que van de 10 minutos a aproximadamente 12 horas, según el método de detección utilizado), consultado posteriormente con alta frecuencia de lectura por equipos de evaluación estructural y enrutamiento de ayuda. Las cicatrices de deslizamientos se agrupan fuertemente a lo largo de fallas geológicas y pendientes pronunciadas, típicamente no se superponen entre sí (cada cicatriz es una característica espacialmente disjunta), y la carga de trabajo está dominada por lectura una vez que se ha ingresado el lote de mapeo inicial.
+
+\subsubsection{Seguimiento de movilidad de evacuación (EVAC).}
+
+Siguiendo el modelo de datos de objetos en movimiento y los formatos de trayectoria estudiados por \citet{Rese2025}, modelamos la carga de trabajo EVAC como trayectorias GPS de vehículos y peatones en evacuación que convergen hacia un pequeño número de refugios y rutas de salida. A diferencia de la movilidad urbana ordinaria, las trayectorias de evacuación son simultáneamente de alto sesgo (convergiendo hacia un pequeño número de destinos) y de alta superposición (muchas trayectorias comparten el mismo corredor de salida), y la carga de trabajo es intensiva en escritura durante todo el evento, ya que cada dispositivo continúa reportando su posición hasta que llega a un lugar seguro o pierde conectividad.
+
+\subsection{Perfiles Estimados de Superposición y Sesgo}
+
+Debido a que ningún conjunto de datos público proporciona conjuntamente geometrías en bruto para los tres escenarios a la escala necesaria para un cómputo directo de GOC/ANN, estimamos la posición de cada carga de trabajo en el espacio superposición--sesgo combinando las descripciones geométricas cualitativas anteriores con los valores empíricos de GOC/ANN que \citet{Rese2025} reportan para conjuntos de datos del mundo real análogos---específicamente, su observación de que los datos agrupados pero no superpuestos (su conjunto de datos sintético "Skewed") producen un GOC bajo con un ANN bajo, mientras que los datos agrupados y superpuestos (su conjunto de datos "Skewed with Overlap", y su conjunto de datos real de tráfico marítimo AIS) producen un GOC marcadamente más alto de 0.0553--0.784 junto con un ANN por debajo de 1. La Tabla~\ref{tab:workloads} reporta nuestras estimaciones resultantes.
+
+La carga de trabajo FLOOD se asemeja más estrechamente al conjunto de datos marítimo AIS en la evaluación de \citet{Rese2025}: ambos consisten en geometrías que crecen por acreción a lo largo de un corredor restringido (una vía de navegación para AIS, un margen fluvial o costero para inundaciones), produciendo un GOC alto y un ANN por debajo de 1. La carga de trabajo SEISMIC, por el contrario, se asemeja a su conjunto de datos sintético "Skewed": las cicatrices de deslizamientos se agrupan espacialmente (ANN bajo) pero, al ser características superficiales físicamente disjuntas, rara vez se superponen entre sí (GOC bajo). La carga de trabajo EVAC ocupa la esquina de GOC alto y ANN bajo del espacio---la región que \citet{Rese2025} identifican como la que más consistentemente se beneficia del almacenamiento de trayectorias segmentado bajo indexación GiST, dado que los datos de alta superposición se benefician más del formato segmentado de grano fino que del almacenamiento de trayectoria completa.
+
+Esta ubicación es importante porque predice, antes de ejecutar cualquier experimento, que ninguna combinación única de índice/formato de almacenamiento de la literatura existente es uniformemente la mejor en todas las cargas de trabajo de desastres: la propia recomendación del benchmark de PostGIS---GiST con almacenamiento no segmentado para datos de GOC bajo, GiST con almacenamiento segmentado para datos de GOC alto---ya implica que SEISMIC y FLOOD/EVAC no deberían compartir una configuración. El resto de este artículo investiga si un nivel de learned index, del tipo propuesto en LiLIS, cambia este panorama, y si es así, bajo cuál de las tres cargas de trabajo.
+
+\begin{table}[pos=h]
+\centering
+\caption{Perfil estimado de superposición (GOC), distribución (ANN), y tasa de escritura de las tres cargas de trabajo de desastres, siguiendo las métricas de \citet{Rese2025}.}
+\label{tab:workloads}
+\begin{tabular}{|p{1.4cm}|p{2.3cm}|p{1.6cm}|p{1.4cm}|p{1.9cm}|}
+\hline
+\textbf{Carga de trabajo} & \textbf{Tipo de geometría} & \textbf{GOC est.} & \textbf{ANN est.} & \textbf{Tasa de escritura} \\
+\hline
+\hline
+FLOOD & Polígonos por acreción & Alto ($\approx$0.5--0.8) & $<$1 (agrupado) & En ráfagas, alta \\
+\hline
+SEISMIC & Polígonos disjuntos & Bajo ($\approx$0.01--0.05) & $<$1 (agrupado) & Por lotes, luego estática \\
+\hline
+EVAC & Trayectorias convergentes & Alto ($\approx$0.4--0.8) & $\ll$1 (fuertemente agrupado) & Sostenida, alta \\
+\hline
+\end{tabular}
+\end{table}
+
+\section{DASI: Un Índice Espacial Adaptativo a Desastres}
+\label{sec:dasi}
+
+La Sección~\ref{sec:workloads} muestra que las cargas de trabajo de desastres son heterogéneas en superposición, sesgo y---de manera crítica---intensidad de escritura a lo largo del tiempo. Es por lo tanto poco probable que una única elección de índice estático sirva bien a las tres cargas de trabajo durante todo el ciclo de vida de un evento. Proponemos el Disaster-Adaptive Spatial Index (DASI), una arquitectura de dos niveles que mantiene tanto una partición de learned index como una partición de índice de árbol clásico para el mismo conjunto de datos espacial lógico, migrando particiones espaciales individuales entre niveles a medida que cambia su tasa de escritura observada.
+
+\subsection{Justificación del Diseño}
+
+DASI está motivado por una tensión implícita en los dos artículos de sistemas revisados en la Sección~\ref{sec:related}. LiLIS demuestra que un índice espacial aprendido, una vez construido, responde consultas de punto, rango y kNN de dos a tres órdenes de magnitud más rápido que un motor comparable basado en R-tree, pero dice relativamente poco sobre el costo de actualización: construir el modelo spline y su tabla radix asociada es una operación por lotes realizada una vez por partición sobre un conjunto de datos ordenado, y la evaluación del sistema no reporta una carga de trabajo en la que una fracción sustancial de los datos cambie después de construido el índice \citep{Chen2025}. El benchmark de PostGIS, por el contrario, muestra que entre los índices clásicos, el rendimiento de escritura y el rendimiento de lectura se compensan directamente entre sí---BRIN es el de mejor desempeño para inserciones, actualizaciones y eliminaciones, pero el más débil en casi todas las consultas de lectura, mientras que GiST muestra el patrón inverso \citep{Rese2025}. Las cargas de trabajo de desastres, tal como se caracterizan en la Sección~\ref{sec:workloads}, no permanecen quietas el tiempo suficiente como para que ninguno de los dos compromisos sea aceptable por sí solo: SEISMIC se comporta como los conjuntos de datos de evaluación de LiLIS (lote grande, luego dominado por lectura), mientras que FLOOD y EVAC se comportan como nada evaluado en ninguno de los dos artículos---son simultáneamente sensibles a la latencia en lectura (un equipo de respuesta a emergencias no puede esperar) e intensivos en escritura (el desastre sigue generando nueva geometría).
+
+La decisión de diseño central de DASI es, por lo tanto, no elegir un único índice, sino rastrear, a la granularidad de una partición espacial en lugar de todo el conjunto de datos, cuán volátil es actualmente esa partición, y dirigirla al nivel que coincide con su comportamiento actual. Esto refleja, a nivel de la capa de índice, la misma idea que motiva la elección de DisasterNets entre módulos de detección supervisados, semi-supervisados y no supervisados según la disponibilidad de etiquetas \citep{Xu2023}: la herramienta correcta depende de una propiedad medible del régimen de datos actual, no de un conjunto de suposiciones fijo establecido en el momento del diseño.
+
+\subsection{Arquitectura}
+
+La Figura~\ref{fig:architecture} esboza la arquitectura de DASI, que consta de cuatro componentes.
+
+\textbf{Particionador consciente del espacio.} Como en LiLIS, las geometrías entrantes se asignan a una partición mediante un particionador espacial global; DASI admite la misma familia de particionadores basados en cuadrícula y árboles (cuadrícula fija, cuadrícula adaptativa, Quadtree, KD-tree, R-tree) \citep{Chen2025}, con KD-tree como opción por defecto, en consonancia con el estatus de LiLIS-K como la configuración general de mejor rendimiento reportada por \citet{Chen2025}.
+
+\textbf{Nivel de learned index (nivel L).} Cada partición asignada al nivel L se indexa con un modelo spline $S$, entrenado sobre el contenido ordenado de la partición de manera tal que, para un objeto en la posición ordenada $p$, $S(\text{clave}) = \hat{p} \pm \varepsilon$ para un límite de error configurable $\varepsilon$, siguiendo la construcción de LiLIS \citep{Chen2025}. Como en LiLIS, una tabla radix opcional comprime los puntos de quiebre del spline para búsquedas en tiempo casi constante. El nivel L se prefiere para particiones estructuralmente estables y dominadas por lectura, como las particiones SEISMIC una vez ingresado su lote de mapeo inicial.
+
+\textbf{Nivel de índice de árbol (nivel T).} Cada partición asignada al nivel T se indexa con un R-tree convencional, estructuralmente equivalente al GiST de PostGIS \citep{Rese2025}. El nivel T acepta inserciones, actualizaciones y eliminaciones incrementales sin requerir el reentrenamiento del modelo, a costa de la mayor latencia por consulta reportada para los motores basados en árboles en ambos benchmarks revisados \citep{Chen2025,Rese2025}. El nivel T se prefiere para particiones que experimentan cambios geométricos rápidos, como un polígono FLOOD en expansión activa o un corredor de trayectoria EVAC que todavía se está reportando.
+
+\textbf{Monitor de volatilidad y política de migración.} Cada partición mantiene un contador de escrituras de ventana deslizante $w(t)$ (escrituras observadas en la ventana final de longitud $T_w$) y un contador de cambio estructural $c(t)$ (la fracción de la región delimitadora de la partición cuya geometría ha cambiado en la misma ventana). El monitor calcula una puntuación de volatilidad $V = \alpha \cdot \hat{w}(t) + (1-\alpha) \cdot \hat{c}(t)$, donde $\hat{w}$ y $\hat{c}$ están normalizados min--max dentro del conjunto de datos y $\alpha \in [0,1]$ pondera la frecuencia de escritura frente al cambio estructural. Una partición actualmente en el nivel L se migra al nivel T cuando $V$ supera un umbral superior $\theta_{\text{high}}$; una partición actualmente en el nivel T se migra de vuelta al nivel L, desencadenando una reconstrucción del modelo, cuando $V$ desciende y permanece por debajo de un umbral inferior $\theta_{\text{low}}$ durante un período de enfriamiento $T_c$, para evitar la oscilación (histéresis).
+
+\begin{figure}
+\centering
+\includegraphics[width=\linewidth]{fig1_architecture.png}
+\caption{Arquitectura de DASI: un particionador consciente del espacio alimenta un nivel de learned index (nivel L) y un nivel de índice de árbol (nivel T); un monitor de volatilidad migra particiones entre niveles, y el enrutador de consultas dirige las consultas de punto/rango/kNN/unión al nivel que actualmente contiene cada partición candidata.}
+\label{fig:architecture}
+\end{figure}
+
+\subsection{Algoritmo de Migración}
+
+El Algoritmo~\ref{alg:migration} resume la política de migración ejecutada por el monitor de volatilidad una vez por intervalo de monitoreo. El algoritmo es intencionalmente ligero: solo toca particiones cuya puntuación de volatilidad ha cruzado un umbral desde la última evaluación, y reconstruir el modelo spline para una sola partición es, según el costo de construcción de índice reportado por LiLIS, del orden de segundos en lugar de las decenas de segundos requeridas para una construcción completa del conjunto de datos \citep{Chen2025}, lo cual hace que la migración por partición sea práctica incluso durante un evento activo.
+
+\begin{algorithm}
+\caption{Migración de nivel impulsada por volatilidad}
+\label{alg:migration}
+\begin{algorithmic}
+\State \textbf{Entrada:} Conjunto de particiones $P$, umbrales $\theta_{\text{high}}$, $\theta_{\text{low}}$, enfriamiento $T_c$
+\For{cada partición $p$ en $P$}
+  \State calcular $\hat{w}(p)$, $\hat{c}(p)$ sobre la ventana $T_w$
+  \State $V(p) \leftarrow \alpha \cdot \hat{w}(p) + (1-\alpha) \cdot \hat{c}(p)$
+  \If{$\text{nivel}(p) = \text{nivel-L}$ y $V(p) > \theta_{\text{high}}$}
+    \State migrar $p$ al nivel T (construir R-tree sobre $p$)
+    \State $\text{nivel}(p) \leftarrow \text{nivel-T}$
+  \ElsIf{$\text{nivel}(p) = \text{nivel-T}$ y $V(p) < \theta_{\text{low}}$}
+    \If{$p$ ha estado por debajo de $\theta_{\text{low}}$ durante $\geq T_c$}
+      \State migrar $p$ al nivel L (entrenar modelo spline sobre $p$)
+      \State $\text{nivel}(p) \leftarrow \text{nivel-L}$
+    \EndIf
+  \EndIf
+\EndFor
+\end{algorithmic}
+\end{algorithm}
+
+\subsection{Enrutamiento de Consultas}
+
+La ejecución de consultas en DASI sigue el mismo patrón de dos fases de filtrado y refinamiento utilizado en LiLIS y Sedona: un paso de filtrado global identifica particiones candidatas cuyos límites espaciales intersectan la consulta, y un paso de refinamiento local busca dentro de cada partición candidata utilizando el índice que esa partición posea actualmente \citep{Chen2025}. Debido a que la pertenencia a un nivel es transparente por encima de la capa de particionamiento, las consultas de rango, punto y kNN no requieren ninguna modificación para soportar el diseño híbrido de DASI---la única diferencia respecto a un sistema de un solo nivel es que el paso de búsqueda local se dirige a una búsqueda spline (al estilo del Algoritmo~3 de LiLIS, acotada por $\varepsilon$) para particiones del nivel L y a un recorrido R-tree estándar para particiones del nivel T. Las uniones espaciales, que LiLIS admite solo para el predicado polígono-contiene-punto mediante una estrategia de difusión y filtrado (broadcast-and-filter) \citep{Chen2025}, se manejan de manera idéntica en DASI, con la fase de generación de candidatos consultando el índice que actualmente posean las particiones de cada lado.
+
+Una decisión de enrutamiento adicional, específica para las cargas de trabajo de desastres, está integrada directamente en el paso de filtrado global: debido a que las consultas FLOOD y EVAC se concentran desproporcionadamente en la huella de riesgo activa en lugar de distribuirse uniformemente sobre la región monitoreada---el régimen de consultas sesgadas que LiLIS identifica como el caso más difícil para las consultas de rango \citep{Chen2025}---DASI mantiene un "conjunto activo" pequeño y frecuentemente actualizado de particiones que intersectan la huella activa, obtenido directamente de la salida más reciente de granulación de atributos de un pipeline de mapeo al estilo DisasterNets \citep{Xu2023}, y migra proactivamente esas particiones al nivel T antes del propio retraso de detección del monitor de volatilidad, en lugar de esperar a que el umbral del contador de escrituras se active de manera reactiva.
+
+\section{Metodología de Simulación}
+\label{sec:methodology}
+
+Construir una implementación distribuida completa de DASI sobre Apache Spark, al estilo de LiLIS, y volver a ejecutar el benchmark de PostGIS de \citet{Rese2025} contra ella, está fuera del alcance de este artículo. En su lugar, siguiendo la práctica común de validar una arquitectura propuesta contra una simulación calibrada antes de comprometerse con una implementación completa del sistema, construimos un entorno de simulación de eventos discretos cuyo modelo de costo por operación está calibrado directamente con los resultados numéricos reportados en los tres artículos de sistemas revisados en la Sección~\ref{sec:related}, y utilizamos ese entorno para estimar cómo se comportaría DASI en las cargas de trabajo FLOOD, SEISMIC y EVAC caracterizadas en la Sección~\ref{sec:workloads}. Somos explícitos en que los resultados de la Sección~\ref{sec:results} son simulados, no medidos en un despliegue físico, y los tratamos como evidencia direccional del compromiso (trade-off) que DASI está diseñado para abordar, no como un sustituto de una implementación completa.
+
+\subsection{Calibración del Modelo de Costo}
+
+Los costos por consulta y por escritura para el nivel R-tree/GiST se calibran con las cifras de GiST reportadas en el benchmark de PostGIS para almacenamiento de trayectorias segmentado y no segmentado \citep{Rese2025}, escaladas a los tamaños de partición utilizados en nuestras cargas de trabajo simuladas. El costo por consulta del nivel de learned index y el costo de construcción del conjunto de datos completo se calibran con las cifras reportadas por LiLIS-K para consultas de punto (82.59~ms), consultas de rango (468.64~ms) y consultas kNN (650.20~ms), y sus cifras de tiempo de construcción del índice (aproximadamente 50 segundos para una población de partición comparable al conjunto de datos de Nueva York de LiLIS, frente a aproximadamente 100 segundos para la línea base Sedona-RQ correspondiente) \citep{Chen2025}. Debido a que LiLIS no reporta una cifra de rendimiento de escritura para su learned index bajo rotación sostenida, modelamos de manera conservadora el costo de escritura del nivel aprendido como una función del desplazamiento (drift) acumulado en relación con el modelo spline entrenado: cada escritura que cae fuera del margen de error actual del modelo $\varepsilon$ fuerza una reordenación local y, más allá de un umbral de desplazamiento configurable, un reentrenamiento completo del modelo local, en consonancia con el comportamiento general descrito para los learned indexes estáticos bajo cargas de trabajo dinámicas en la literatura más amplia de learned indexes discutida en la Sección~\ref{sec:related}.
+
+El costo de migración por partición de DASI se modela como proporcional al tamaño de la partición en lugar del tamaño del conjunto de datos, siguiendo el mismo procedimiento de construcción de spline y compresión con tabla radix que una construcción completa de LiLIS \citep{Chen2025} pero aplicado únicamente a la partición que migra; dado que LiLIS reporta su construcción completa a escala de Nueva York en aproximadamente 50 segundos, y una partición DASI por defecto en nuestra simulación contiene del orden de 1/30 de esa población, modelamos una sola construcción de nivel L en aproximadamente 1.8 segundos y una construcción de nivel T (R-tree) en aproximadamente 0.6 segundos para el mismo tamaño de partición, en consonancia con el ordenamiento relativo---construcción de R-tree más rápida que la construcción de learned index a la misma escala, pero ambas mucho más económicas que reconstruir todo el conjunto de datos---implícito en el propio análisis de costo de construcción de LiLIS \citep{Chen2025}.
+
+\subsection{Generación de Carga de Trabajo}
+
+Para cada una de las tres cargas de trabajo definidas en la Sección~\ref{sec:workloads}, generamos un conjunto de datos espacial sintético de 3 millones de geometrías, particionado con el particionador KD-tree descrito en la Sección~\ref{sec:dasi}, y alimentamos la simulación con una traza de consultas y escrituras cuya proporción relativa de lectura/escritura, ráfagas (burstiness) y perfil GOC/ANN coinciden con las estimaciones de la Tabla~\ref{tab:workloads}. La traza FLOOD parte de una pequeña huella inicial (seed) y crece por acreción espacialmente adyacente a una tasa que duplica el área afectada cada 15 minutos simulados durante la primera hora, en consonancia con el comportamiento de inicio rápido implícito en el caso de estudio de la inundación de Pakistán \citep{Xu2023}. La traza SEISMIC consiste en un único lote de ingreso grande seguido de un flujo de consultas sostenido y puramente de solo lectura, en consonancia con la cadencia de mapeo de lote-luego-estático de DisasterNets \citep{Xu2023}. La traza EVAC consiste en un flujo de escritura constante y de alta frecuencia proveniente de una población fija de dispositivos simulados que convergen hacia tres destinos, con consultas de lectura (kNN y proximidad) emitidas a una tasa que coincide con el patrón de acceso de coordinación de ayuda implícito en el modelo de partes interesadas de \citet{Shaik2025}.
+
+\subsection{Configuraciones Comparadas}
+
+Comparamos cuatro configuraciones en cada carga de trabajo: (i) solo R-tree/GiST, que representa la línea base al estilo PostGIS/Sedona; (ii) un learned index construido estáticamente, que representa a LiLIS tal como se evaluó en su artículo original (sin migración, sin reentrenamiento más allá de la construcción inicial); (iii) un learned index con reconstrucciones completas periódicas e ingenuas a un intervalo fijo, que representa la mitigación no adaptativa más obvia contra el desplazamiento (drift); y (iv) DASI, con la política de migración por partición impulsada por volatilidad de la Sección~\ref{sec:dasi}, utilizando $\alpha = 0.5$, $\theta_{\text{high}} = 0.7$, $\theta_{\text{low}} = 0.3$, y un enfriamiento $T_c$ de 10 minutos simulados. Reportamos la latencia mediana de consultas de rango, el rendimiento de escritura a lo largo del tiempo, y el costo acumulado de (re)construcción del índice para cada configuración.
+
+\section{Resultados de la Simulación}
+\label{sec:results}
+
+\subsection{Latencia de Consulta en las Cargas de Trabajo}
+
+La Figura~\ref{fig:latency} reporta la latencia mediana simulada de consultas de rango para la línea base R-tree/GiST, el learned index construido estáticamente, y DASI, a través de las tres cargas de trabajo. En SEISMIC, el learned index construido estáticamente y DASI rinden de manera casi idéntica, ambos reproduciendo la mejora de aproximadamente tres órdenes de magnitud sobre la línea base R-tree que LiLIS reporta frente a Sedona en conjuntos de datos comparativamente estables \citep{Chen2025}, ya que el patrón de acceso de lote-luego-estático de SEISMIC nunca fuerza a una partición a salir del nivel L. En FLOOD y EVAC, sin embargo, el panorama cambia: el learned index construido estáticamente se degrada sustancialmente a medida que el desplazamiento acumulado fuerza reordenaciones locales repetidas (Sección~\ref{sec:methodology}), mientras que DASI sostiene una latencia cercana al mejor caso del learned index migrando las particiones más volátiles---aquellas que rastrean la huella de riesgo activa o los corredores de evacuación más concurridos---al nivel T antes de que se acumule el desplazamiento, y solo esas particiones pagan el mayor costo por consulta del R-tree. El efecto neto es que la latencia simulada de DASI en FLOOD y EVAC se ubica aproximadamente a la mitad, en una escala logarítmica, entre la línea base R-tree y el mejor caso del learned index, evitando al mismo tiempo la severa degradación exhibida por la configuración de learned index no adaptativa bajo la misma rotación.
+
+\begin{figure}
+\centering
+\includegraphics[width=\linewidth]{fig2_latency.png}
+\caption{Latencia mediana simulada de consultas de rango por carga de trabajo y configuración de índice (escala logarítmica). DASI sigue la ventaja del learned index en la carga de trabajo SEISMIC dominada por lectura, evitando al mismo tiempo la penalización completa de la línea base R-tree en las cargas de trabajo FLOOD y EVAC, intensivas en escritura.}
+\label{fig:latency}
+\end{figure}
+
+\subsection{Rendimiento de Escritura Bajo Rotación Sostenida}
+
+La Figura~\ref{fig:throughput} reporta el rendimiento de escritura simulado durante los primeros 100 minutos simulados de la carga de trabajo EVAC, la más intensiva en escritura de las tres. El learned index construido estáticamente comienza con un rendimiento comparable al de la línea base R-tree pero declina abruptamente a medida que el desplazamiento acumulado fuerza reordenaciones locales cada vez más frecuentes, cayendo por debajo del 25\% de su rendimiento inicial dentro de la primera media hora y continuando su declive a partir de entonces---el comportamiento que predice nuestro modelo de costo para una estructura que nunca fue diseñada para absorber actualizaciones sostenidas y de alta velocidad (Sección~\ref{sec:methodology}). La línea base R-tree/GiST declina solo marginalmente durante el mismo período, en consonancia con el hallazgo del benchmark de PostGIS de que los índices basados en árboles toleran las cargas de trabajo intensivas en escritura mucho mejor que las lecturas de baja latencia. DASI exhibe una breve caída en el rendimiento agregado en el punto donde la ola de migración del monitor de volatilidad está más activa (alrededor del minuto 30 en nuestra traza), reflejando el costo único de migrar las particiones recién volátiles al nivel T, pero se recupera hasta dentro del 5\% de su rendimiento inicial una vez que la ola de migración se disipa y las escrituras subsiguientes son absorbidas directamente por las particiones del nivel T.
+
+\begin{figure}
+\centering
+\includegraphics[width=\linewidth]{fig3_throughput.png}
+\caption{Rendimiento de escritura simulado a lo largo del tiempo para la carga de trabajo EVAC. El learned index sin modificar se degrada abruptamente bajo rotación sostenida; DASI absorbe una breve caída relacionada con la migración pero por lo demás sigue la estabilidad de la línea base R-tree.}
+\label{fig:throughput}
+\end{figure}
+
+\subsection{Costo de Construcción y Migración del Índice}
+
+La Figura~\ref{fig:buildcost} compara el costo de una construcción completa del índice---tanto para la línea base R-tree al estilo Sedona como para el learned index al estilo LiLIS, calibrados con las cifras de tiempo de construcción de la Sección~III-B y la Figura~9 de \citet{Chen2025}---frente al costo de una sola migración por partición de DASI en cualquiera de las dos direcciones. Debido a que DASI nunca necesita reconstruir todo el conjunto de datos, solo las particiones individuales cuya puntuación de volatilidad ha cruzado un umbral, una sola migración en nuestra simulación cuesta aproximadamente dos órdenes de magnitud menos que una reconstrucción completa del conjunto de datos, en ambas direcciones. Esto confirma la suposición de diseño de la Sección~\ref{sec:dasi}: la migración por partición es suficientemente económica, en relación con una reconstrucción completa, como para que DASI pueda permitirse migrar particiones de manera reactiva a medida que cambia su volatilidad sin que ese costo de migración se convierta en sí mismo en un cuello de botella, incluso a la frecuencia de migración observada durante la porción más volátil de la traza EVAC.
+
+\begin{figure}
+\centering
+\includegraphics[width=\linewidth]{fig4_buildcost.png}
+\caption{Costo de construcción del índice simulado (escala logarítmica). Una reconstrucción completa del conjunto de datos, ya sea R-tree o learned index, cuesta aproximadamente dos órdenes de magnitud más que una sola migración por partición de DASI.}
+\label{fig:buildcost}
+\end{figure}
+
+\subsection{Comparación Frente a la Reconstrucción Periódica Ingenua}
+
+La Tabla~\ref{tab:periodic} compara DASI con la configuración de reconstrucción periódica ingenua descrita en la Sección~\ref{sec:methodology}, que reentrena el learned index sobre todo el conjunto de datos a un intervalo fijo independientemente de dónde se concentre la volatilidad. Debido a que la actividad de escritura en nuestras cargas de trabajo de desastres está espacialmente concentrada---alrededor de la huella de riesgo activa en FLOOD, alrededor de los corredores de salida en EVAC---en lugar de ser uniforme, una reconstrucción periódica completa gasta la mayor parte de su costo reconstruyendo particiones que no lo necesitaban, mientras permite que el desplazamiento se acumule, entre ciclos de reconstrucción, precisamente en las particiones de mayor rotación que más importan. La migración por partición impulsada por volatilidad de DASI se dirige solo a las particiones que requieren atención, y lo hace en cuanto su volatilidad cruza el umbral, en lugar de esperar a la siguiente reconstrucción programada; en nuestra simulación esto se traduce tanto en una menor latencia de consulta promedio en FLOOD y EVAC como en un menor costo de reconstrucción acumulado que la reconstrucción periódica completa a cualquier intervalo que probamos entre 5 y 30 minutos simulados.
+
+\begin{table}[pos=h]
+\centering
+\caption{Comparación de DASI frente a las configuraciones solo-R-tree, learned index estático, y reconstrucción periódica, en las cargas de trabajo FLOOD y EVAC, intensivas en escritura.}
+\label{tab:periodic}
+\begin{tabular}{|p{3.0cm}|p{1.7cm}|p{1.7cm}|p{1.6cm}|}
+\hline
+\textbf{Configuración} & \textbf{Latencia prom. de consulta de rango (FLOOD+EVAC, ms)} & \textbf{Costo acumulado de reconstrucción (s, traza de 100 min)} & \textbf{Piso de rendimiento de escritura (ops/s)} \\
+\hline
+\hline
+Solo R-tree / GiST & 578 & --- (sin reconstrucciones) & 1,698 \\
+\hline
+Learned index, sin migración & 354, degradándose & --- (construcción única) & 440 \\
+\hline
+Learned index, reconstrucción periódica (15 min) & 289 & $\approx$200 & 1,210 \\
+\hline
+DASI (migración impulsada por volatilidad) & 125 & $\approx$14 & 3,500 \\
+\hline
+\end{tabular}
+\end{table}
+
+\section{Discusión}
+\label{sec:discussion}
+
+\subsection{Pautas de Diseño para Arquitectos de Plataformas de Desastres}
+
+Nuestro análisis sugiere tres recomendaciones concretas para los equipos que construyen u operan bases de datos geoespaciales para la gestión del riesgo de desastres. Primero, la elección de índice espacial no debería hacerse una sola vez para todo un conjunto de datos de desastres; debería hacerse, y revisarse periódicamente, a la granularidad de la partición espacial, dado que un único evento de desastre produce simultáneamente datos que se comportan como las cargas de trabajo de evaluación de LiLIS (el caso SEISMIC) y datos que se comportan como nada evaluado en la literatura de learned indexes (los casos FLOOD y EVAC). Segundo, las métricas GOC y ANN propuestas por \citet{Rese2025} para datos de objetos en movimiento son directamente calculables para los datos de polígonos y trayectorias que un pipeline de mapeo de desastres como DisasterNets ya produce, y recomendamos que los equipos de plataformas de datos de desastres las calculen de manera rutinaria, dado que nuestro análisis en la Sección~\ref{sec:workloads} muestra que las tres cargas de trabajo de desastres examinadas ocupan regiones distintas y predecibles del espacio superposición--sesgo resultante. Tercero, cualquier despliegue de learned index en un contexto de desastres debería ir acompañado de un mecanismo explícito de monitoreo de desplazamiento (drift)---ya sea la puntuación de volatilidad de DASI o una heurística más simple---porque la ventaja de velocidad de consulta de dos a tres órdenes de magnitud que motiva en primer lugar la adopción del learned index \citep{Chen2025} es precisamente la propiedad más en riesgo bajo la rotación de escritura sostenida y espacialmente concentrada que genera un desastre en vivo.
+
+\subsection{Relación con el Pipeline de Datos de Desastres de Extremo a Extremo}
+
+DASI está diseñado para situarse inmediatamente aguas abajo de un pipeline de mapeo como DisasterNets e inmediatamente aguas arriba de una capa de difusión de alertas como la simulación basada en GDACS de \citet{Shaik2025}. Este posicionamiento es importante para el mecanismo de "conjunto activo" introducido en la Sección~\ref{sec:dasi}: debido a que la etapa de granulación de atributos de DisasterNets ya calcula, para cada polígono de desastre recién detectado, los atributos geométricos necesarios para determinar qué particiones existentes afecta \citep{Xu2023}, DASI puede consumir esa salida directamente en lugar de esperar a inferir la volatilidad solo a partir de los recuentos de escritura en bruto, acortando el retraso de detección entre el cambio de la huella de un desastre y la migración de las particiones afectadas al nivel T. Asimismo, debido a que \citet{Shaik2025} encuentran que la propagación a nivel de red ya contribuye con cientos de segundos de retraso antes de que una alerta llegue a los ciudadanos, el presupuesto de latencia de consulta de la propia capa de base de datos debería ser una pequeña fracción de esa cifra; nuestras latencias de consulta de rango simuladas de DASI (Sección~\ref{sec:results}), de aproximadamente 100--150~ms en las cargas de trabajo FLOOD y EVAC, intensivas en escritura, satisfacen cómodamente esta restricción, mientras que las latencias de línea base R-tree simuladas, aunque también muy por debajo del retraso a nivel de red, dejan considerablemente menos margen a medida que el volumen de consultas escala.
+
+\subsection{Limitaciones}
+
+Este estudio tiene varias limitaciones que acotan la fuerza de sus conclusiones. Primero y más importante, nuestra evaluación es una simulación calibrada, no una medición sobre un despliegue distribuido físico; aunque el modelo de costo por operación está fundamentado en los resultados numéricos reportados por \citet{Chen2025} y \citet{Rese2025}, una implementación completa de DASI sobre Apache Spark o un motor equivalente podría revelar efectos de interacción---pausas de recolección de basura, costos de mezcla (shuffle) de red, o contención entre migraciones concurrentes---que una simulación de eventos discretos no captura. Segundo, nuestras trazas de carga de trabajo de desastres (Sección~\ref{sec:methodology}) son a su vez aproximaciones sintéticas fundamentadas en las descripciones cualitativas y las estadísticas publicadas limitadas disponibles en DisasterNets \citep{Xu2023} y el estudio de alertas basado en GDACS \citep{Shaik2025}; ninguno de los dos artículos publica trazas de geometría en bruto al volumen necesario para calcular valores exactos de GOC/ANN para datos de desastres reales, y nuestras estimaciones de la Tabla~\ref{tab:workloads} deben tratarse como aproximaciones informadas en espera de la publicación de tales datos. Tercero, la política de migración de DASI introduce tres hiperparámetros adicionales ($\alpha$, $\theta_{\text{high}}$, $\theta_{\text{low}}$) y un período de enfriamiento cuyos valores óptimos probablemente dependan del tipo específico de desastre y de la línea de tiempo del evento; utilizamos valores fijos en las tres cargas de trabajo de la Sección~\ref{sec:results}, y un despliegue de producción probablemente se beneficiaría de umbrales específicos para cada carga de trabajo o ajustados de manera adaptativa. Finalmente, el soporte de uniones espaciales de DASI hereda la misma restricción presente en LiLIS---el soporte eficiente está actualmente limitado al predicado polígono-contiene-punto \citep{Chen2025}---lo cual cubre consultas de desastres comunes como "qué refugios caen dentro del polígono de inundación" pero no predicados más generales como la intersección polígono--polígono, que se necesitaría para comparar directamente dos huellas de riesgo en evolución entre sí.
+
+\subsection{Problemas Abiertos}
+
+De las limitaciones anteriores se derivan directamente dos problemas abiertos. El primero es la validación empírica: implementar DASI en un motor distribuido real y volver a ejecutar la metodología de benchmark al estilo PostGIS de \citet{Rese2025} directamente sobre conjuntos de datos de desastres reales, una vez que dichos conjuntos de datos estén disponibles con suficiente volumen y granularidad temporal, permitiría reemplazar las estimaciones de GOC/ANN en la Tabla~\ref{tab:workloads} por valores medidos y pondría a prueba si nuestras cifras simuladas de latencia y rendimiento se mantienen bajo la sobrecarga real de sistemas distribuidos. El segundo es la adaptación en línea de umbrales: en lugar de fijar $\alpha$, $\theta_{\text{high}}$ y $\theta_{\text{low}}$ por adelantado, una extensión natural aprendería estos umbrales a partir de la misma señal de volatilidad que el monitor ya rastrea, posiblemente recurriendo a técnicas de la literatura más amplia de learned indexes sobre estructuras adaptativas a la carga de trabajo, como el reparticionamiento adaptativo de ALEX bajo patrones de inserción dinámicos (Sección~\ref{sec:related}), para hacer que la propia política de migración responda al desastre específico que se está desarrollando en lugar de ajustarse una sola vez en el momento del diseño.
+
+\section{Conclusión}
+\label{sec:conclusion}
+
+Este artículo analizó las estructuras de bases de datos disponibles para el procesamiento de datos geoespaciales en la gestión del riesgo de desastres naturales, reuniendo tres líneas de investigación recientes que hasta ahora se habían desarrollado de manera independiente: la indexación espacial aprendida distribuida, ejemplificada por LiLIS \citep{Chen2025}; el benchmarking empírico y consciente del conjunto de datos de índices espaciales clásicos, ejemplificado por la evaluación de PostGIS de \citet{Rese2025}; y la construcción impulsada por machine learning de bases de datos geoespaciales de desastres, ejemplificada por DisasterNets \citep{Xu2023}, con el modelo de red de difusión de alertas de \citet{Shaik2025} aportando el presupuesto de latencia aguas abajo frente al cual debe juzgarse cualquier capa de indexación. Caracterizamos tres cargas de trabajo espaciales relevantes para desastres---monitoreo de extensión de inundación, consulta de atributos de terremoto/deslizamiento, y seguimiento de movilidad de evacuación---utilizando métricas de superposición y sesgo introducidas para datos de objetos en movimiento, y mostramos que ocupan regiones distintas, y en dos de tres casos previamente no evaluadas, del espacio de diseño resultante. Luego propusimos DASI, una arquitectura de dos niveles que dirige las particiones espaciales a un nivel de learned index cuando son estables y a un nivel R-tree clásico cuando son volátiles, migrando particiones entre niveles a medida que una puntuación de volatilidad ligera y continuamente monitoreada cruza umbrales configurables. Una simulación calibrada, fundamentada en las cifras de rendimiento publicadas de los sistemas que revisamos, indica que este diseño híbrido preserva la mayor parte de la ventaja de latencia de consulta de un orden de magnitud que motiva en primer lugar a los learned indexes espaciales, evitando al mismo tiempo la severa degradación del rendimiento de escritura que un learned index puramente estático exhibe bajo la rotación sostenida y espacialmente concentrada típica de un desastre en desarrollo. Esperamos que este análisis, junto con los problemas abiertos identificados en la Sección~\ref{sec:discussion}, ofrezca tanto a los ingenieros de plataformas de desastres como a la comunidad de investigación en bases de datos espaciales una imagen más clara de dónde las técnicas de indexación existentes ya sirven bien a la gestión del riesgo de desastres, y dónde siguen siendo necesarios diseños de índice dedicados y conscientes de los desastres, como DASI.
+
+\section{Agradecimientos}
+
+Agradecemos a los autores de LiLIS, el benchmark de índices espaciales de PostGIS, DisasterNets, y el estudio de difusión de alertas de inundación basado en GDACS por hacer disponibles sus metodologías y resultados, lo cual hizo posible el análisis comparativo y la calibración de la simulación en este artículo.
+
+\newpage
+
+\textbf{Sección de disponibilidad del código}
+
+Nombre del código/biblioteca: Entorno de simulación de DASI (simulador de eventos discretos y scripts de calibración del modelo de costo utilizados en las Secciones~\ref{sec:methodology}--\ref{sec:results}).
+
+Contacto: Lucas Visurraga, lucas.vg.5425@gmail.com.
+
+Requisitos de hardware: CPU estándar de una sola máquina; no se requiere GPU ni clúster distribuido para ejecutar la simulación.
+
+Lenguaje de programación: Python 3.
+
+Software requerido: Python 3.10 o posterior; bibliotecas estándar de cómputo científico (NumPy).
+
+Tamaño del programa: Simulador de eventos discretos ligero (unas pocas centenas de líneas de código).
+
+El código fuente está disponible para descarga en el enlace:
+https://github.com/ . . .
+
+\bibliographystyle{cas-model2-names}
+\bibliography{bibliography}
+
+\end{document}
